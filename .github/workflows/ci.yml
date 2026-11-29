@@ -34,7 +34,8 @@ jobs:
       - name: No absolute local paths or secrets in tracked files
         run: |
           set -e
-          if git grep -nIE 'D:\\\\|[A-Za-z]:\\\\Users\\\\|sk-[A-Za-z0-9]{16,}' -- . ; then
+          # The guard's own definition matches itself, so scan everything except this workflow.
+          if git grep -nIE 'D:\\|[A-Za-z]:\\Users\\|sk-[A-Za-z0-9]{16,}' -- . ':(exclude).github/**' ; then
             echo "a tracked file contains a local path or a key-looking string"
             exit 1
           fi
