@@ -1,4 +1,4 @@
-﻿{
+{
     "name":  "dsh-video-gen",
     "version":  "0.3.0",
     "description":  "Video generation for DeepSeek Harness: nine providers, a graphical settings page, a clip gallery, and a storyboard workbench that chains scenes with automatic tail-to-first-frame joins.",
