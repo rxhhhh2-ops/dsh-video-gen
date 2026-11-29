@@ -656,7 +656,7 @@ export function apply(ctx, config = {}) {
    * way the generator needs a path on disk, and the attachment backend already
    * exposes one for image references.
    */
-  const resolveAssetPath = async (asset) => {
+  const resolveAssetPath = async (asset, attachments = ctx.attachments) => {
     if (typeof asset?.workspacePath === 'string' && asset.workspacePath.length > 0) {
       const candidate = isAbsolute(asset.workspacePath)
         ? asset.workspacePath
@@ -666,7 +666,9 @@ export function apply(ctx, config = {}) {
       return { ok: false, error: `素材文件不存在：${asset.workspacePath}` }
     }
     if (typeof asset?.attachmentId === 'string' && asset.attachmentId.length > 0) {
-      const hostPath = ctx.attachments.imageHostPath?.({
+      // The attachment backend only exposes a path for images it can hand out;
+      // when it does not, the asset cannot serve as a first frame at all.
+      const hostPath = attachments.imageHostPath?.({
         attachmentId: asset.attachmentId,
         mediaType: asset.mediaType ?? 'image/jpeg',
         bytes: Number(asset.bytes) || 0,
@@ -684,14 +686,14 @@ export function apply(ctx, config = {}) {
    * `savedTo` is workspace-relative; the attachment is the durable copy. The
    * workspace file wins because it is the one ffmpeg can seek in directly.
    */
-  const resolveRunPath = async (run) => {
+  const resolveRunPath = async (run, attachments = ctx.attachments) => {
     if (typeof run?.savedTo === 'string' && run.savedTo.length > 0) {
       const absolute = isAbsolute(run.savedTo) ? run.savedTo : resolve(process.cwd(), run.savedTo)
       const info = await stat(absolute).catch(() => undefined)
       if (info?.isFile() === true) return absolute
     }
     if (typeof run?.attachmentId === 'string' && run.attachmentId.length > 0) {
-      const hostPath = ctx.attachments.fileHostPath?.({
+      const hostPath = attachments.fileHostPath?.({
         attachmentId: run.attachmentId,
         name: run.fileName ?? 'clip.mp4',
         bytes: Number(run.bytes) || 0,
@@ -706,7 +708,7 @@ export function apply(ctx, config = {}) {
    * workspace, exactly like the tool path but driven by a node's own prompt and
    * first frame.
    */
-  const workbenchGenerate = async ({ node, run, prompt, params, firstFrame, signal }) => {
+  const workbenchGenerate = async ({ node, run, prompt, params, firstFrame, signal }, { attachments = ctx.attachments, credentials = (ref) => resolveSecret(ctx, ref) } = {}) => {
     const cfg = current()
     const provider = typeof params?.provider === 'string' && params.provider.length > 0
       ? params.provider
@@ -714,7 +716,7 @@ export function apply(ctx, config = {}) {
     if (!PROVIDERS.includes(provider)) {
       throw new Error(`尚未支持的视频提供商 "${provider}"`)
     }
-    const maxImageBytes = ctx.attachments.imageLimits.maxImageBytes
+    const maxImageBytes = attachments.imageLimits.maxImageBytes
     const frame = typeof firstFrame?.path === 'string' && firstFrame.path.length > 0
       ? await readFrame(firstFrame.path, { workspaceRoot: process.cwd(), maxImageBytes })
       : undefined
@@ -730,7 +732,7 @@ export function apply(ctx, config = {}) {
         seed: Number.isFinite(Number(params?.seed)) ? Number(params.seed) : undefined,
         firstFrame: frame,
       },
-      credentials: (refName) => resolveSecret(ctx, refName),
+      credentials,
       signal,
       intervalMs: cfg.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
       timeoutMs: cfg.taskTimeoutMs ?? DEFAULT_TASK_TIMEOUT_MS,
@@ -745,7 +747,7 @@ export function apply(ctx, config = {}) {
       declaredName: `${stem}.mp4`,
     })
     const clipName = `${stem}${extensionOf(downloaded.mediaType)}`
-    const attachment = await ctx.attachments.saveFileStream({
+    const attachment = await attachments.saveFileStream({
       data: fileChunks(downloaded.path),
       signal,
       name: clipName,
@@ -802,9 +804,9 @@ export function apply(ctx, config = {}) {
   }
 
   /** Extract and cache one join frame for a finished run. */
-  const workbenchTail = async ({ nodeId, run, skipFrames, signal }) => {
+  const workbenchTail = async ({ nodeId, run, skipFrames, signal }, { attachments = ctx.attachments } = {}) => {
     signal?.throwIfAborted?.()
-    const source = await resolveRunPath(run)
+    const source = await resolveRunPath(run, attachments)
     if (source === undefined) return { ok: false, error: '上游视频文件不可用' }
     await ensureTailsDir()
     const target = tailPathOf(nodeId, run.id)
@@ -819,17 +821,26 @@ export function apply(ctx, config = {}) {
   // The workbench job runner owns sequencing; this module owns the outside
   // world it talks to.
   //
-  // A job outlives the HTTP request that started it, so the work it does later
-  // must run inside this plugin's own context. Calling `ctx.attachments` from a
-  // detached promise throws "cannot get required service in inactive context",
-  // which is what a plain closure over the caller's request context does.
-  const inPluginContext = (task) => ctx.effect(() => task())
+  // A job outlives the HTTP request that started it, and `ctx.<service>` is a
+  // per-fiber proxy: touching it from a detached promise throws "cannot get
+  // required service in inactive context". So the service objects are captured
+  // here, once, while apply is still active, and only their own methods are
+  // called later.
+  const jobAttachments = ctx.attachments
+  const jobCredentialService = ctx.credentials
+  const jobCredentials = async (refName) => {
+    const ref = typeof refName === 'string' ? refName.trim() : ''
+    if (ref.length === 0) return undefined
+    const resolved = await jobCredentialService.resolve(ref).catch(() => undefined)
+    const value = resolved?.value?.trim() ?? ''
+    return value.length > 0 ? value : undefined
+  }
   const workbenchRunner = createWorkbenchRunner({
     load: (id) => readWorkflow(id),
     save: (workflow) => saveWorkflow(workflow),
-    generate: (request) => inPluginContext(() => workbenchGenerate(request)),
-    tail: (request) => inPluginContext(() => workbenchTail(request)),
-    resolveAsset: resolveAssetPath,
+    generate: (request) => workbenchGenerate(request, { attachments: jobAttachments, credentials: jobCredentials }),
+    tail: (request) => workbenchTail(request, { attachments: jobAttachments }),
+    resolveAsset: (asset) => resolveAssetPath(asset, jobAttachments),
     config: current,
     logger: ctx.logger,
   })
