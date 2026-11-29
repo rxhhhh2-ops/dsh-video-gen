@@ -32,7 +32,8 @@
                   "LICENSE",
                   "test/offline.mjs",
                   "test/client.mjs",
-                  "test/workbench.mjs"
+                  "test/workbench.mjs",
+                  "docs/WORKBENCH-PRD.md"
               ],
     "dsh":  {
                 "bundle":  {
