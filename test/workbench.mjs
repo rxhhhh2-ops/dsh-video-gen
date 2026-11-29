@@ -823,6 +823,53 @@ await check('a clip no longer than the transition is reported so the caller can 
   assert.deepEqual(graph.tooShort, [0], 'the first clip cannot carry a 2s fade')
 })
 
+await check('a storyboard pins its workspace once and never moves it', () => {
+  const workflow = model.emptyWorkflow({ name: '根目录' })
+  assert.equal(model.workspaceOf(workflow), undefined)
+  assert.equal(model.setWorkspace(workflow, 'D:/项目/短剧'), 'D:/项目/短剧')
+  assert.equal(model.workspaceOf(workflow), 'D:/项目/短剧')
+  // A second pin is ignored: a storyboard's clips must not scatter across
+  // directories when the calling session happens to sit elsewhere.
+  assert.equal(model.setWorkspace(workflow, 'C:/别处'), 'D:/项目/短剧')
+  assert.equal(model.workspaceOf(workflow), 'D:/项目/短剧')
+})
+
+await check('the workspace root survives a save and reload', async () => {
+  const workflow = model.emptyWorkflow({ name: '根目录往返' })
+  model.setWorkspace(workflow, 'D:/项目/往返')
+  const saved = await store.saveWorkflow(workflow)
+  const read = await store.readWorkflow(saved.id)
+  assert.equal(read.workspaceRoot, 'D:/项目/往返')
+  await store.deleteWorkflow(saved.id)
+})
+
+await check('the runner pins the workspace before the first clip is written', async () => {
+  const workflow = model.emptyWorkflow({ name: '首次生成钉根' })
+  const a = scene(workflow, { title: 'A' })
+  const documents = new Map([[workflow.id, workflow]])
+  const calls = []
+  const runner = createWorkbenchRunner({
+    load: async (id) => documents.get(id),
+    save: async (saved) => {
+      documents.set(saved.id, saved)
+      return saved
+    },
+    generate: async ({ workflow: pinned, node }) => {
+      calls.push({ pinned: pinned.workspaceRoot, title: node.title })
+      return { attachmentId: 'sha256:x', savedTo: 'videos/x.mp4', bytes: 1, status: 'completed' }
+    },
+    tail: async () => ({ ok: true, path: '/tmp/t.jpg', source: 'upstream-tail', warnings: [] }),
+    resolveAsset: async (asset) => ({ ok: true, path: `/tmp/${asset.name}.jpg` }),
+    workspaceRoot: () => 'D:/项目/钉根',
+    config: () => ({ provider: 'stub', defaultAspectRatio: '16:9' }),
+  })
+  await runner.start({ workflowId: workflow.id })
+  await settle(runner, workflow.id)
+  assert.equal(a.status, model.NODE_STATUS.succeeded)
+  assert.equal(documents.get(workflow.id).workspaceRoot, 'D:/项目/钉根', 'the document carries the root')
+  assert.equal(calls[0].pinned, 'D:/项目/钉根', 'the generator saw the pinned root, not a cwd')
+})
+
 // --- HTTP routes ------------------------------------------------------------
 
 const { createWorkbenchHandlers } = await import('../lib/workbench-http.js')

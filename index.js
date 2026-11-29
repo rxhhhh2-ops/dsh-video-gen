@@ -1,4 +1,4 @@
-﻿/**
+/**
  * dsh-video-gen — text-to-video / image-to-video tools for DeepSeek Harness.
  *
  * Each generating tool submits a provider task, polls it with the call's
@@ -652,12 +652,15 @@ export function apply(ctx, config = {}) {
   /**
    * The directory a workbench clip is saved under.
    *
-   * `process.cwd()` is the harness's own launch directory, not the user's
-   * project, and a workbench job has no request to read a session from. The
-   * last workspace the tools touched is a better answer, and it is also the
-   * root the preview route already trusts.
+   * A storyboard records its own root the first time it generates, because a
+   * job has no request from which to read a session. Until then the last
+   * workspace the tools touched answers, and only a plugin that has seen none
+   * falls back to `process.cwd()` — which is the harness launch directory and
+   * therefore a last resort, not a default.
    */
-  const workbenchRoot = () => {
+  const workbenchRoot = (workflow) => {
+    const stored = workbenchModel.workspaceOf(workflow)
+    if (stored !== undefined) return stored
     for (const root of knownWorkspaceRoots) return root
     return process.cwd()
   }
@@ -669,11 +672,11 @@ export function apply(ctx, config = {}) {
    * way the generator needs a path on disk, and the attachment backend already
    * exposes one for image references.
    */
-  const resolveAssetPath = async (asset, attachments = ctx.attachments) => {
+  const resolveAssetPath = async (asset, attachments = ctx.attachments, root) => {
     if (typeof asset?.workspacePath === 'string' && asset.workspacePath.length > 0) {
       const candidate = isAbsolute(asset.workspacePath)
         ? asset.workspacePath
-        : resolve(workbenchRoot(), asset.workspacePath)
+        : resolve(root ?? process.cwd(), asset.workspacePath)
       const info = await stat(candidate).catch(() => undefined)
       if (info?.isFile() === true) return { ok: true, path: candidate }
       return { ok: false, error: `素材文件不存在：${asset.workspacePath}` }
@@ -699,9 +702,9 @@ export function apply(ctx, config = {}) {
    * `savedTo` is workspace-relative; the attachment is the durable copy. The
    * workspace file wins because it is the one ffmpeg can seek in directly.
    */
-  const resolveRunPath = async (run, attachments = ctx.attachments) => {
+  const resolveRunPath = async (run, attachments = ctx.attachments, root) => {
     if (typeof run?.savedTo === 'string' && run.savedTo.length > 0) {
-      const absolute = isAbsolute(run.savedTo) ? run.savedTo : resolve(workbenchRoot(), run.savedTo)
+      const absolute = isAbsolute(run.savedTo) ? run.savedTo : resolve(root ?? process.cwd(), run.savedTo)
       const info = await stat(absolute).catch(() => undefined)
       if (info?.isFile() === true) return absolute
     }
@@ -721,7 +724,7 @@ export function apply(ctx, config = {}) {
    * workspace, exactly like the tool path but driven by a node's own prompt and
    * first frame.
    */
-  const workbenchGenerate = async ({ node, run, prompt, params, firstFrame, signal }, { attachments = ctx.attachments, credentials = (ref) => resolveSecret(ctx, ref) } = {}) => {
+  const workbenchGenerate = async ({ workflow, node, run, prompt, params, firstFrame, signal }, { attachments = ctx.attachments, credentials = (ref) => resolveSecret(ctx, ref) } = {}) => {
     const cfg = current()
     const provider = typeof params?.provider === 'string' && params.provider.length > 0
       ? params.provider
@@ -731,7 +734,7 @@ export function apply(ctx, config = {}) {
     }
     const maxImageBytes = attachments.imageLimits.maxImageBytes
     const frame = typeof firstFrame?.path === 'string' && firstFrame.path.length > 0
-      ? await readFrame(firstFrame.path, { workspaceRoot: workbenchRoot(), maxImageBytes })
+      ? await readFrame(firstFrame.path, { workspaceRoot: workbenchRoot(workflow), maxImageBytes })
       : undefined
 
     const result = await runProvider(provider, {
@@ -785,7 +788,7 @@ export function apply(ctx, config = {}) {
     // the harness's own launch directory rather than the user's project. The
     // session's working directory is the honest root when one is known; the
     // attachment already holds the durable copy either way.
-    const workspaceRoot = workbenchRoot()
+    const workspaceRoot = workbenchRoot(workflow)
     try {
       const saved = await moveIntoWorkspace({
         tempPath: downloaded.path,
@@ -817,14 +820,14 @@ export function apply(ctx, config = {}) {
       sha256: downloaded.sha256,
       ...value.savedTo === undefined ? {} : { savedTo: value.savedTo },
       durationSeconds: node.durationSeconds,
-    }, { workspaceRoot: workbenchRoot() }).catch(() => {})
+    }, { workspaceRoot: workbenchRoot(workflow) }).catch(() => {})
     return value
   }
 
   /** Extract and cache one join frame for a finished run. */
-  const workbenchTail = async ({ nodeId, run, skipFrames, signal }, { attachments = ctx.attachments } = {}) => {
+  const workbenchTail = async ({ workflow, nodeId, run, skipFrames, signal }, { attachments = ctx.attachments } = {}) => {
     signal?.throwIfAborted?.()
-    const source = await resolveRunPath(run, attachments)
+    const source = await resolveRunPath(run, attachments, workbenchRoot(workflow))
     if (source === undefined) return { ok: false, error: '上游视频文件不可用' }
     await ensureTailsDir()
     const target = tailPathOf(nodeId, run.id)
@@ -858,7 +861,8 @@ export function apply(ctx, config = {}) {
     save: (workflow) => saveWorkflow(workflow),
     generate: (request) => workbenchGenerate(request, { attachments: jobAttachments, credentials: jobCredentials }),
     tail: (request) => workbenchTail(request, { attachments: jobAttachments }),
-    resolveAsset: (asset) => resolveAssetPath(asset, jobAttachments),
+    resolveAsset: (asset) => resolveAssetPath(asset, jobAttachments, workbenchRoot(undefined)),
+    workspaceRoot: (workflow) => workbenchRoot(workflow),
     config: current,
     logger: ctx.logger,
   })
