@@ -118,7 +118,11 @@
 
 ## 剧情工作台
 
-侧边栏多一个「视频工作台」图标（`sidebar.panellist`，id `video-workbench`），点开是一个占满中间栏的面板（`main` 同键）。左侧是画布，右侧是全局提示词和场景列表，底部是生成与导出控制。
+侧边栏多一个「视频工作台」图标（`sidebar.panellist`，id `video-workbench`），点开是一个占满中间栏的面板（`main` 同键）；同时在对话的视图行多一个「工作台」标签页（`conversation.view`，id `video-workbench-tab`，order 40），紧跟在「视频」后面——写着剧情的人不必离开对话去开另一个面板。同一个页面组件在两处挂载，所以它自己不假设窗口宽度：低于 1100px 时右侧栏落到画布下方。
+
+左侧是画布，右侧是全局提示词和场景列表，底部是生成与导出控制。
+
+每个工作流会记住自己第一次生成时用的工作区（文档里的 `workspaceRoot`）。作业脱离请求运行，`process.cwd()` 那时是 Harness 的启动目录，不记住就会出现片段落到 `.dsh/profiles/desktop/videos/` 这种地方——这是实际踩到过的。
 
 ### 画布
 
