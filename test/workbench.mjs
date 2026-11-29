@@ -623,8 +623,7 @@ await check('a non-continuation link starts the next scene from its own material
   assert.equal(generateCalls[1].prompt.includes('画面延续自上一帧'), false)
 })
 
-await check('a failed scene stops the chain instead of joining on nothing', async () => {
-  const workflow = model.emptyWorkflow({ name: '中途失败' })
+await check('a failed scene stops the chain instead of joining on nothing', async () => {  const workflow = model.emptyWorkflow({ name: '中途失败' })
   const a = scene(workflow, { title: 'A' })
   const b = scene(workflow, { title: 'B' })
   const c = scene(workflow, { title: 'C' })

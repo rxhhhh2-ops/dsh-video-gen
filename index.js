@@ -818,11 +818,17 @@ export function apply(ctx, config = {}) {
 
   // The workbench job runner owns sequencing; this module owns the outside
   // world it talks to.
+  //
+  // A job outlives the HTTP request that started it, so the work it does later
+  // must run inside this plugin's own context. Calling `ctx.attachments` from a
+  // detached promise throws "cannot get required service in inactive context",
+  // which is what a plain closure over the caller's request context does.
+  const inPluginContext = (task) => ctx.effect(() => task())
   const workbenchRunner = createWorkbenchRunner({
     load: (id) => readWorkflow(id),
     save: (workflow) => saveWorkflow(workflow),
-    generate: workbenchGenerate,
-    tail: workbenchTail,
+    generate: (request) => inPluginContext(() => workbenchGenerate(request)),
+    tail: (request) => inPluginContext(() => workbenchTail(request)),
     resolveAsset: resolveAssetPath,
     config: current,
     logger: ctx.logger,
