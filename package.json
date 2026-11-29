@@ -1,0 +1,89 @@
+{
+  "name": "dsh-video-gen",
+  "version": "0.2.0",
+  "description": "Video generation for DeepSeek Harness: text-to-video and image-to-video through Kling, Seedance, MiniMax, Zhipu, Veo, Sora, Wan, Runway, and OpenAI-compatible relays, with a graphical provider settings page.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib/providers.js",
+    "lib/catalog.js",
+    "lib/probe.js",
+    "lib/state.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs/DETAIL.md",
+    "icon.svg",
+    "README.md",
+    "README.zh.md",
+    "LICENSE",
+    "test/offline.mjs",
+    "test/client.mjs"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-tool",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": ">=3.18.4 <4"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "test": "node test/offline.mjs && node test/client.mjs",
+    "test:host": "node test/offline.mjs",
+    "test:client": "node test/client.mjs"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "keywords": [
+    "deepseek",
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "cordis",
+    "video-generation",
+    "text-to-video",
+    "image-to-video",
+    "kling",
+    "seedance",
+    "hailuo",
+    "minimax",
+    "veo",
+    "sora",
+    "wan",
+    "dashscope",
+    "runway",
+    "openai-compatible",
+    "byok"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/<你的用户名>/dsh-video-gen.git"
+  },
+  "bugs": {
+    "url": "https://github.com/<你的用户名>/dsh-video-gen/issues"
+  },
+  "homepage": "https://github.com/<你的用户名>/dsh-video-gen#readme",
+  "license": "MIT"
+}

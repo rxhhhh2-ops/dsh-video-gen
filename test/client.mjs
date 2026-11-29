@@ -1,0 +1,947 @@
+/**
+ * Offline smoke test for the client bundle.
+ *
+ * The bundle is a browser artifact: it registers a lazy factory with the page's
+ * module loader and receives React from the browser module table. This harness
+ * supplies a small React implementation that keeps hook state across renders, a
+ * DOM stand-in, a fake slot registry, and a fetch stub that answers this
+ * plugin's own routes — then drives each registered component the way a browser
+ * would, so a shape error or a broken selector fails here instead of in a
+ * console.
+ *
+ * The settings payload is produced by the real `lib/catalog.js`, so the page is
+ * exercised against the exact data the Host sends.
+ */
+
+import assert from 'node:assert/strict'
+import { catalogPayload } from '../lib/catalog.js'
+
+const results = []
+function check(name, fn) {
+  return Promise.resolve().then(fn).then(
+    () => results.push({ name, ok: true }),
+    (error) => results.push({ name, ok: false, error: error instanceof Error ? error.message : String(error) }),
+  )
+}
+
+// --- A minimal React that keeps hook state across renders -------------------
+
+function createElement(type, props, ...children) {
+  const merged = { ...(props ?? {}) }
+  if (children.length === 1) merged.children = children[0]
+  else if (children.length > 1) merged.children = children
+  return { type, props: merged }
+}
+
+/** The component instance whose hooks are currently being collected. */
+let rootInstance = null
+/** Depth of the component being rendered; only 0 reaches the instance's hooks. */
+let compDepth = -1
+let dirty = false
+
+function useState(initial) {
+  const instance = compDepth === 0 ? rootInstance : null
+  if (instance === null) return [typeof initial === 'function' ? initial() : initial, () => {}]
+  const index = instance.cursor++
+  const slots = instance.slots
+  if (slots[index] === undefined) slots[index] = { value: typeof initial === 'function' ? initial() : initial }
+  const slot = slots[index]
+  const set = (next) => {
+    const value = typeof next === 'function' ? next(slot.value) : next
+    if (Object.is(value, slot.value)) return
+    slot.value = value
+    dirty = true
+  }
+  return [slot.value, set]
+}
+
+function withDeps(kind, compute, deps) {
+  const instance = compDepth === 0 ? rootInstance : null
+  if (instance === null) return compute()
+  const index = instance.cursor++
+  const slots = instance.slots
+  const previous = slots[index]
+  const same = previous !== undefined && previous.kind === kind && Array.isArray(deps) && Array.isArray(previous.deps)
+    && deps.length === previous.deps.length && deps.every((entry, at) => Object.is(entry, previous.deps[at]))
+  if (same) return previous.value
+  const value = compute()
+  slots[index] = { kind, deps, value }
+  return value
+}
+
+function useEffect(effect, deps) {
+  const instance = compDepth === 0 ? rootInstance : null
+  if (instance === null) return
+  const index = instance.cursor++
+  const slots = instance.slots
+  const previous = slots[index]
+  const same = previous !== undefined && previous.kind === 'effect' && Array.isArray(deps) && Array.isArray(previous.deps)
+    && deps.length === previous.deps.length && deps.every((entry, at) => Object.is(entry, previous.deps[at]))
+  if (same) return
+  slots[index] = { kind: 'effect', deps, cleanup: undefined }
+  instance.pending.push(() => {
+    const slot = slots[index]
+    if (typeof slot.cleanup === 'function') slot.cleanup()
+    slot.cleanup = effect()
+  })
+}
+
+const ReactStub = {
+  createElement,
+  Fragment: 'Fragment',
+  useState,
+  useEffect,
+  useCallback: (fn, deps) => withDeps('callback', () => fn, deps),
+  useMemo: (fn, deps) => withDeps('memo', fn, deps),
+  useRef: (initial) => withDeps('ref', () => ({ current: initial }), []),
+}
+
+// --- Tree normalization -----------------------------------------------------
+
+function normalize(node) {
+  if (node === null || node === undefined || node === true || node === false) return null
+  if (typeof node === 'string' || typeof node === 'number') return { text: String(node), children: null }
+  if (Array.isArray(node)) {
+    const children = node.map(normalize).filter((child) => child !== null)
+    return { text: null, children, fragment: true }
+  }
+  if (typeof node.type === 'function') {
+    compDepth += 1
+    try {
+      return normalize(node.type({ ...node.props, children: node.props?.children })) ?? { text: null, children: [] }
+    } finally {
+      compDepth -= 1
+    }
+  }
+  const inner = normalize(node.props?.children)
+  const children = inner === null ? [] : inner.fragment === true ? inner.children : [inner]
+  return { type: node.type, props: node.props ?? {}, children }
+}
+
+function escapeHtml(text) {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+function toHtml(node) {
+  if (node === null || node === undefined) return ''
+  if (node.text !== null && node.text !== undefined) return escapeHtml(node.text)
+  if (node.fragment === true) return node.children.map(toHtml).join('')
+  const attributes = Object.entries(node.props ?? {})
+    .filter(([key, value]) => key !== 'children' && key !== 'key' && value !== undefined && typeof value !== 'function')
+    .map(([key, value]) => value === true ? ` ${key}` : value === false ? '' : ` ${key}="${escapeHtml(String(value))}"`)
+    .join('')
+  return `<${node.type}${attributes}>${node.children.map(toHtml).join('')}</${node.type}>`
+}
+
+function allNodes(node, out = []) {
+  if (node === null || node === undefined) return out
+  if (node.fragment === true) {
+    for (const child of node.children) allNodes(child, out)
+    return out
+  }
+  if (node.text === null || node.text === undefined) out.push(node)
+  for (const child of node.children ?? []) allNodes(child, out)
+  return out
+}
+
+function find(node, predicate) {
+  return allNodes(node).find((candidate) => predicate(candidate)) ?? null
+}
+
+function findAll(node, predicate) {
+  return allNodes(node).filter((candidate) => predicate(candidate))
+}
+
+function textOf(node) {
+  if (node === null || node === undefined) return ''
+  if (node.text !== null && node.text !== undefined) return node.text
+  return (node.children ?? []).map(textOf).join('')
+}
+
+/** A button whose rendered text equals the given string. */
+function buttonByText(root, label) {
+  return findAll(root, (node) => node.type === 'button' && textOf(node).trim() === label)[0] ?? null
+}
+
+/** A node whose class list contains one token. */
+function hasClass(node, token) {
+  return String(node.props?.className ?? '').split(/\s+/).includes(token)
+}
+
+// --- A DOM stand-in for the style effect ------------------------------------
+
+const appended = []
+globalThis.document = {
+  head: { appendChild: (node) => appended.push(node) },
+  createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
+}
+
+// --- A fake page module loader ----------------------------------------------
+
+let factory
+globalThis.window = {
+  __ModuleLoader__: {
+    load(entry) {
+      factory = entry.factory
+    },
+  },
+}
+
+// --- The fetch stub: this plugin's own routes -------------------------------
+
+const settingsValues = {
+  provider: 'seedance',
+  defaultAspectRatio: '16:9',
+  saveToWorkspace: true,
+  workspaceFolder: 'videos',
+  pollIntervalMs: 5000,
+  taskTimeoutMs: 900000,
+  maxVideoBytes: 134217728,
+  requireHostAdmission: false,
+  klingBaseURL: '',
+  klingModel: '',
+  klingAccessKeyRef: 'KLING_ACCESS_KEY',
+  klingSecretKeyRef: 'KLING_SECRET_KEY',
+  seedanceBaseURL: '',
+  seedanceModel: '',
+  seedanceKeyRef: 'ARK_API_KEY',
+  seedanceResolution: '1080p',
+  hailuoBaseURL: '',
+  hailuoModel: '',
+  hailuoKeyRef: 'MINIMAX_API_KEY',
+  hailuoResolution: '1080P',
+  zhipuBaseURL: '',
+  zhipuModel: '',
+  zhipuKeyRef: 'ZHIPUAI_API_KEY',
+  veoBaseURL: '',
+  veoModel: '',
+  veoKeyRef: 'GOOGLE_API_KEY',
+  soraBaseURL: '',
+  soraModel: '',
+  soraKeyRef: 'OPENAI_API_KEY',
+  wanBaseURL: '',
+  wanModel: '',
+  wanKeyRef: 'DASHSCOPE_API_KEY',
+  runwayBaseURL: '',
+  runwayModel: '',
+  runwayVersion: '',
+  runwayKeyRef: 'RUNWAY_API_KEY',
+  compatBaseURL: 'https://relay.example/v1',
+  compatModel: 'sora-2',
+  compatKeyRef: 'DSH_VIDEO_GEN_COMPAT_KEY',
+}
+
+const credentialState = {
+  kling: [
+    { field: 'klingAccessKeyRef', ref: 'KLING_ACCESS_KEY', defaultRef: 'KLING_ACCESS_KEY', label: { zh: 'Access Key', en: 'Access key' }, configured: false, writable: true },
+    { field: 'klingSecretKeyRef', ref: 'KLING_SECRET_KEY', defaultRef: 'KLING_SECRET_KEY', label: { zh: 'Secret Key', en: 'Secret key' }, configured: false, writable: true },
+  ],
+  seedance: [{ field: 'seedanceKeyRef', ref: 'ARK_API_KEY', defaultRef: 'ARK_API_KEY', label: { zh: '方舟 API Key', en: 'Ark API key' }, configured: true, masked: '••••••••abcd', source: 'file', writable: true }],
+  hailuo: [{ field: 'hailuoKeyRef', ref: 'MINIMAX_API_KEY', defaultRef: 'MINIMAX_API_KEY', label: { zh: 'MiniMax', en: 'MiniMax' }, configured: false, writable: true }],
+  zhipu: [{ field: 'zhipuKeyRef', ref: 'ZHIPUAI_API_KEY', defaultRef: 'ZHIPUAI_API_KEY', label: { zh: '智谱', en: 'Zhipu' }, configured: false, writable: true }],
+  veo: [{ field: 'veoKeyRef', ref: 'GOOGLE_API_KEY', defaultRef: 'GOOGLE_API_KEY', label: { zh: 'Gemini', en: 'Gemini' }, configured: false, writable: true }],
+  sora: [{ field: 'soraKeyRef', ref: 'OPENAI_API_KEY', defaultRef: 'OPENAI_API_KEY', label: { zh: 'OpenAI', en: 'OpenAI' }, configured: false, writable: true }],
+  wan: [{ field: 'wanKeyRef', ref: 'DASHSCOPE_API_KEY', defaultRef: 'DASHSCOPE_API_KEY', label: { zh: 'DashScope', en: 'DashScope' }, configured: false, writable: true }],
+  runway: [{ field: 'runwayKeyRef', ref: 'RUNWAY_API_KEY', defaultRef: 'RUNWAY_API_KEY', label: { zh: 'Runway', en: 'Runway' }, configured: false, writable: true }],
+  'openai-compat': [{ field: 'compatKeyRef', ref: 'DSH_VIDEO_GEN_COMPAT_KEY', defaultRef: 'DSH_VIDEO_GEN_COMPAT_KEY', label: { zh: '中转', en: 'Relay' }, configured: true, masked: '••••••••wxyz', source: 'file', writable: true }],
+}
+
+const galleryClips = [
+  {
+    key: 'sha256:one',
+    attachmentId: 'sha256:one',
+    name: 'lantern.mp4',
+    mediaType: 'video/mp4',
+    bytes: 2097152,
+    provider: 'seedance',
+    model: 'doubao-seedance-1-0-pro-250528',
+    prompt: 'a paper lantern drifts over still water at dusk',
+    durationSeconds: 5,
+    aspectRatio: '16:9',
+    createdAt: '2026-11-28T12:00:00.000Z',
+  },
+  {
+    key: 'sha256:two',
+    attachmentId: 'sha256:two',
+    name: 'harbor.mp4',
+    mediaType: 'video/mp4',
+    bytes: 4096000,
+    provider: 'openai-compat',
+    model: 'sora-2',
+    prompt: 'a fishing boat returns to the harbor in the rain',
+    createdAt: '2026-11-27T09:30:00.000Z',
+  },
+]
+
+const fetchLog = []
+let settingsMode = 'ready'
+/** The Host's on-disk model cache, mutated by the fetch stub exactly like the real route. */
+const modelCache = {}
+
+function jsonResponse(body, status = 200) {
+  const text = JSON.stringify(body)
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    async text() { return text },
+    async json() { return JSON.parse(text) },
+  }
+}
+
+globalThis.fetch = async (url, options = {}) => {
+  const target = String(url)
+  const method = options.method ?? 'GET'
+  fetchLog.push({ url: target, method, body: options.body })
+  if (target === '/plugins/dsh-video-gen/settings' && method === 'GET') {
+    if (settingsMode === 'fail') return jsonResponse({ error: 'settings unavailable' }, 500)
+    return jsonResponse({
+      values: settingsValues,
+      providers: [],
+      catalog: catalogPayload(settingsValues, modelCache),
+      credentials: credentialState,
+      modelCache,
+      statePath: 'C:\\Users\\tester\\.dsh\\video-gen\\state.json',
+    })
+  }
+  if (target === '/plugins/dsh-video-gen/settings' && method === 'POST') {
+    const posted = JSON.parse(String(options.body))
+    return jsonResponse({
+      values: { ...settingsValues, ...posted.values },
+      providers: [],
+      catalog: catalogPayload({ ...settingsValues, ...posted.values }, modelCache),
+      credentials: credentialState,
+      modelCache,
+      saved: Object.keys(posted.values ?? {}),
+      statePath: 'state.json',
+    })
+  }
+  if (target === '/plugins/dsh-video-gen/credentials') {
+    const posted = JSON.parse(String(options.body))
+    const next = { ...credentialState }
+    return jsonResponse({ ref: posted.ref, stored: true, credentials: next })
+  }
+  if (target === '/plugins/dsh-video-gen/probe') {
+    const posted = JSON.parse(String(options.body))
+    return jsonResponse({ provider: posted.provider, ok: true, detail: 'ok', status: 200, message: '', endpoint: 'https://ark.example/contents/generations/tasks', elapsedMs: 42 })
+  }
+  if (target === '/plugins/dsh-video-gen/models' && method === 'POST') {
+    const posted = JSON.parse(String(options.body))
+    const list = Array.isArray(posted.models) ? posted.models : []
+    modelCache[posted.provider] = { models: list, fetchedAt: '2026-11-28T14:00:00.000Z', source: 'manual' }
+    return jsonResponse({ provider: posted.provider, supported: true, models: list, cached: true, source: 'manual' })
+  }
+  if (target.startsWith('/plugins/dsh-video-gen/models')) {
+    const provider = decodeURIComponent((target.split('provider=')[1] ?? '').split('&')[0])
+    const refresh = target.includes('refresh=1')
+    if (!refresh && modelCache[provider] !== undefined) {
+      return jsonResponse({
+        provider,
+        supported: true,
+        models: modelCache[provider].models,
+        cached: true,
+        fetchedAt: modelCache[provider].fetchedAt,
+        source: modelCache[provider].source,
+      })
+    }
+    const listed = provider === 'openai-compat' ? ['sora-2', 'sora-2-pro'] : provider === 'sora' ? ['sora-2', 'sora-2-pro'] : []
+    if (listed.length === 0) return jsonResponse({ provider, supported: false, models: [] })
+    modelCache[provider] = { models: listed, fetchedAt: '2026-11-28T14:00:00.000Z', source: 'live' }
+    return jsonResponse({ provider, supported: true, models: listed, cached: true, source: 'live', fetchedAt: modelCache[provider].fetchedAt })
+  }
+  if (target === '/plugins/dsh-video-gen/gallery' && method === 'GET') {
+    return jsonResponse({ clips: galleryClips, providers: ['seedance', 'openai-compat'] })
+  }
+  if (target.startsWith('/plugins/dsh-video-gen/gallery')) {
+    return jsonResponse({ removed: 'sha256:one', keptFile: null })
+  }
+  return jsonResponse({ error: `no stub for ${target}` }, 404)
+}
+
+await import('../client.js')
+assert.equal(typeof factory, 'function', 'client.js must register a factory with the module loader')
+
+const registrations = []
+const slots = {
+  inject(name, register) {
+    return register()
+  },
+  register(options, component) {
+    registrations.push({ ...options, component })
+    return () => {}
+  },
+}
+
+/** A locale stub with the requested active language. */
+function localeOf(active) {
+  return { getSnapshot: () => ({ active }) }
+}
+
+const credentialRemote = {
+  describe: async () => ({ ok: true, value: {} }),
+  set: async () => ({ ok: true }),
+  unset: async () => ({ ok: true }),
+}
+
+let mounted
+function mount() {
+  if (mounted !== undefined) return mounted
+  const ctx = {
+    get(name) {
+      if (name === 'locale') return localeOf('zh')
+      if (name === 'remote.credentials') return credentialRemote
+      return undefined
+    },
+    slots,
+    effect(fn) {
+      return fn()
+    },
+    inject() {
+      return () => {}
+    },
+  }
+  const bundle = factory((specifier) => {
+    if (specifier === 'react') return ReactStub
+    throw new Error(`the client bundle imported an unexpected module: ${specifier}`)
+  })
+  bundle.apply(ctx)
+  mounted = { bundle, registrations }
+  return mounted
+}
+
+function componentFor(name, key) {
+  mount()
+  const found = registrations.find((entry) => entry.name === name && (key === undefined || entry.key === key || entry.id === key))
+  assert.ok(found !== undefined, `no registration for ${name}:${String(key)}`)
+  return found.component
+}
+
+/**
+ * One mounted instance: hook slots survive across renders, which is what lets a
+ * test click a control and then read the state that click produced.
+ */
+function mountComponent(component, props) {
+  const instance = { component, props, slots: [], cursor: 0, pending: [], tree: null }
+  const settle = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  const renderOnce = () => {
+    instance.cursor = 0
+    dirty = false
+    const previous = rootInstance
+    rootInstance = instance
+    compDepth = 0
+    let rendered
+    try {
+      rendered = instance.component(instance.props)
+    } finally {
+      compDepth = -1
+      rootInstance = previous
+    }
+    instance.tree = normalize(rendered)
+    const pending = instance.pending
+    instance.pending = []
+    for (const run of pending) run()
+    return pending.length
+  }
+  instance.render = async (rounds = 12) => {
+    for (let round = 0; round < rounds; round += 1) {
+      const started = renderOnce()
+      // A click usually schedules work that settles on a later microtask (a
+      // fetch stub, a promise chain), so each round yields before deciding
+      // whether anything is still pending.
+      await settle()
+      if (started === 0 && !dirty && instance.pending.length === 0) break
+    }
+    return instance.tree
+  }
+  instance.html = () => toHtml(instance.tree)
+  instance.find = (predicate) => find(instance.tree, predicate)
+  instance.findAll = (predicate) => findAll(instance.tree, predicate)
+  instance.button = (label) => buttonByText(instance.tree, label)
+  instance.setProps = (next) => {
+    instance.props = next
+  }
+  return instance
+}
+
+/** The first element of `list`, with a message naming what was expected. */
+function first(list, what) {
+  assert.ok(list.length > 0, what)
+  return list[0]
+}
+
+await check('the bundle registers the two cards, the gallery tab, and the settings page', () => {
+  mount()
+  const keys = registrations.map((entry) => `${entry.name}:${entry.key ?? entry.id ?? ''}`)
+  assert.deepEqual(keys.sort(), [
+    'conversation.view:video-gallery',
+    'plugins.bundle.config:dsh-video-gen',
+    'tool.call.toolview:generate_video',
+    'tool.call.toolview:generate_videos',
+  ])
+  const gallery = registrations.find((entry) => entry.name === 'conversation.view')
+  assert.equal(gallery.order, 30)
+  assert.equal(typeof gallery.label, 'function')
+  assert.equal(gallery.label(), '视频')
+})
+
+await check('the style is appended once and carries the plugin marker', () => {
+  assert.ok(appended.length >= 1, 'a style element must be appended')
+  const style = appended[appended.length - 1]
+  assert.equal(style.dataset.plugin, 'dsh-video-gen')
+  for (const token of ['.dsh-vg-card', '.dsh-vg-grid', '.dsh-vg-provider', '.dsh-vg-segmented', '.dsh-vg-cred-row']) {
+    assert.match(style.textContent, new RegExp(token.replace(/[.]/g, '\\.')))
+  }
+})
+
+await check('the clip card renders a player for a recorded clip', async () => {
+  const card = mountComponent(componentFor('tool.call.toolview', 'generate_video'), {
+    phase: 'result',
+    locale: localeOf('zh'),
+    block: {
+      meta: {
+        kind: 'dsh-video-gen',
+        videos: [{
+          name: 'shot.mp4',
+          mediaType: 'video/mp4',
+          bytes: 2097152,
+          attachmentId: 'sha256:abc',
+          provider: 'kling',
+          model: 'kling-v2-1',
+          prompt: 'a lantern drifts',
+          durationSeconds: 5,
+        }],
+      },
+    },
+  })
+  await card.render()
+  const html = card.html()
+  assert.match(html, /<video/)
+  assert.match(html, /\/plugins\/dsh-video-gen\/video\?ref=sha256%3Aabc/)
+  assert.match(html, /kling \/ kling-v2-1/)
+  assert.match(html, /2\.0 MB/)
+  assert.match(html, /下载/)
+  assert.equal(html.includes(':null'), false)
+})
+
+await check('the clip card shows the pending and failure states', async () => {
+  const card = componentFor('tool.call.toolview', 'generate_video')
+  const pending = mountComponent(card, { phase: 'start', locale: localeOf('zh'), block: {} })
+  await pending.render()
+  assert.match(pending.html(), /正在生成视频/)
+  const failed = mountComponent(card, { phase: 'result', locale: localeOf('zh'), block: { isError: true } })
+  await failed.render()
+  assert.match(failed.html(), /视频生成失败/)
+  const empty = mountComponent(card, { phase: 'result', locale: localeOf('zh'), block: { meta: undefined } })
+  await empty.render()
+  assert.match(empty.html(), /该结果中没有视频/)
+})
+
+await check('the clip card falls back to the saved path when there is no attachment', async () => {
+  const card = mountComponent(componentFor('tool.call.toolview', 'generate_video'), {
+    phase: 'result',
+    locale: localeOf('en'),
+    block: { meta: { kind: 'dsh-video-gen', videos: [{ name: 'a.mp4', mediaType: 'video/mp4', bytes: 10, savedTo: 'videos/a.mp4', provider: 'wan', model: 'm', prompt: 'p' }] } },
+  })
+  await card.render()
+  assert.match(card.html(), /path=videos%2Fa\.mp4/)
+  assert.match(card.html(), /Download/)
+})
+
+await check('the gallery lists its clips with players, metadata and removal', async () => {
+  const gallery = mountComponent(componentFor('conversation.view', 'video-gallery'), { locale: localeOf('zh') })
+  await gallery.render()
+  const html = gallery.html()
+  assert.match(html, /a paper lantern drifts/)
+  assert.match(html, /a fishing boat returns/)
+  assert.match(html, /2 \/ 2/)
+  assert.equal(gallery.findAll((node) => node.type === 'video').length, 2)
+  assert.equal(gallery.findAll((node) => node.type === 'button' && textOf(node) === '从画廊移除').length, 2)
+})
+
+await check('the gallery filters by provider and by prompt text', async () => {
+  const gallery = mountComponent(componentFor('conversation.view', 'video-gallery'), { locale: localeOf('zh') })
+  await gallery.render()
+  const select = first(gallery.findAll((node) => node.type === 'select'), 'the gallery must render a provider filter')
+  select.props.onChange({ target: { value: 'openai-compat' } })
+  await gallery.render()
+  assert.match(gallery.html(), /1 \/ 2/)
+  assert.match(gallery.html(), /fishing boat/)
+  assert.equal(gallery.html().includes('paper lantern'), false)
+
+  const back = first(gallery.findAll((node) => node.type === 'select'), 'the provider filter must still be mounted')
+  back.props.onChange({ target: { value: '' } })
+  await gallery.render()
+  assert.match(gallery.html(), /2 \/ 2/)
+
+  const search = first(
+    gallery.findAll((node) => node.type === 'input' && node.props.type === 'search'),
+    'the gallery must render a prompt search box',
+  )
+  search.props.onChange({ target: { value: 'harbor' } })
+  await gallery.render()
+  assert.match(gallery.html(), /1 \/ 2/)
+  assert.match(gallery.html(), /fishing boat/)
+  assert.equal(gallery.html().includes('paper lantern'), false)
+})
+
+await check('removing a clip calls the gallery delete route', async () => {
+  const gallery = mountComponent(componentFor('conversation.view', 'video-gallery'), { locale: localeOf('zh') })
+  await gallery.render()
+  const remove = first(gallery.findAll((node) => node.type === 'button' && textOf(node) === '从画廊移除'), 'a remove button must exist')
+  fetchLog.length = 0
+  remove.props.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const posted = fetchLog.find((entry) => entry.url.startsWith('/plugins/dsh-video-gen/gallery') && entry.method === 'POST')
+  assert.ok(posted !== undefined, 'removal must POST to the gallery route')
+  assert.equal(JSON.parse(String(posted.body)).key, 'sha256:one')
+})
+
+await check('the settings page renders its loading state before the first read settles', async () => {
+  const page = mountComponent(componentFor('plugins.bundle.config'), { view: 'page', locale: localeOf('en'), credentials: credentialRemote })
+  page.tree = null
+  // One render starts the read; no second render consumes its answer yet.
+  page.cursor = 0
+  const previous = rootInstance
+  rootInstance = page
+  compDepth = 0
+  let rendered
+  try {
+    rendered = page.component(page.props)
+  } finally {
+    compDepth = -1
+    rootInstance = previous
+  }
+  page.tree = normalize(rendered)
+  const pending = page.pending
+  page.pending = []
+  for (const run of pending) run()
+  assert.match(toHtml(page.tree), /dsh-vg-page/)
+  assert.match(toHtml(page.tree), /Loading/)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+})
+
+await check('a failed settings read shows the error instead of an empty form', async () => {
+  settingsMode = 'fail'
+  const page = mountComponent(componentFor('plugins.bundle.config'), { view: 'page', locale: localeOf('zh'), credentials: credentialRemote })
+  await page.render()
+  settingsMode = 'ready'
+  assert.match(page.html(), /settings unavailable/)
+  assert.ok(page.button('重新读取') !== null, 'a failed read must offer a retry')
+})
+
+/** A settings page mounted the way the plugin page mounts it. */
+async function openSettings() {
+  const page = mountComponent(componentFor('plugins.bundle.config'), { view: 'page', locale: localeOf('zh'), credentials: credentialRemote })
+  await page.render()
+  return page
+}
+
+await check('the settings page renders the generation defaults as real controls', async () => {
+  const page = await openSettings()
+  const html = page.html()
+  assert.match(html, /生成默认值/)
+  assert.match(html, /默认提供商/)
+  assert.match(html, /提供商/)
+  // The provider select is filled from the catalog and marks the default.
+  const select = first(page.findAll((node) => node.type === 'select'), 'the defaults need a provider select')
+  assert.equal(select.props.value, 'seedance')
+  assert.ok(textOf(select).includes('Seedance'))
+  assert.ok(textOf(select).includes('待配置'))
+  // Five ratio buttons, one of them on.
+  const segments = page.findAll((node) => hasClass(node, 'dsh-vg-segment'))
+  assert.deepEqual(segments.map((node) => textOf(node)), ['16:9', '9:16', '1:1', '4:3', '3:4'])
+  assert.equal(segments.filter((node) => hasClass(node, 'is-on')).map((node) => textOf(node)).join(), '16:9')
+  // Numeric defaults are inputs with ranges, not free text.
+  const numbers = page.findAll((node) => node.type === 'input' && node.props.type === 'number')
+  assert.equal(numbers.length, 3)
+  assert.ok(numbers.every((node) => String(node.props.min ?? '').length > 0))
+  // The toggles and the settings file hint are present.
+  assert.equal(page.findAll((node) => node.type === 'input' && node.props.type === 'checkbox').length, 2)
+  assert.match(html, /设置文件/)
+  // Save starts disabled because nothing changed yet.
+  assert.equal(first(page.findAll((node) => hasClass(node, 'is-primary')), 'a Save button must exist').props.disabled, true)
+})
+
+await check('every provider gets a card, and the default one is marked', async () => {
+  const page = await openSettings()
+  const cards = page.findAll((node) => hasClass(node, 'dsh-vg-provider'))
+  assert.equal(cards.length, 9)
+  assert.equal(page.findAll((node) => hasClass(node, 'is-default')).length, 1)
+  assert.match(page.html(), /Seedance/)
+  assert.match(page.html(), /可用/)
+  assert.match(page.html(), /待配置/)
+  assert.match(page.html(), /KLING_ACCESS_KEY/)
+  // Each card starts collapsed.
+  assert.equal(page.findAll((node) => hasClass(node, 'is-open')).length, 0)
+})
+
+await check('expanding a provider reveals its address, model, tiers and credentials', async () => {
+  const page = await openSettings()
+  const toggles = page.findAll((node) => hasClass(node, 'dsh-vg-provider-toggle'))
+  assert.equal(toggles.length, 9)
+  // Seedance is the second card: it is the default, so it has the configured key.
+  toggles[1].props.onClick()
+  await page.render()
+  const html = page.html()
+  assert.match(html, /dsh-vg-provider is-open/)
+  assert.match(html, /接口地址/)
+  assert.match(html, /https:\/\/ark\.cn-beijing\.volces\.com\/api\/v3/)
+  assert.match(html, /doubao-seedance-1-0-pro-250528/)
+  // The resolution tier is a select seeded from the saved value.
+  const tier = page.findAll((node) => node.type === 'select').find((node) => textOf(node).includes('1080p'))
+  assert.ok(tier !== undefined, 'Seedance must render a resolution select')
+  assert.equal(tier.props.value, '1080p')
+  // Duration and ratio chips describe what this provider accepts.
+  assert.match(html, /5 秒/)
+  assert.match(html, /10 秒/)
+  assert.match(html, /4:3/)
+  // Capability chips are localized, not raw keys.
+  assert.match(html, /首帧图生视频/)
+  assert.match(html, /尾帧/)
+  // The credential row shows the reference name, its masked state, and a test.
+  assert.match(html, /ARK_API_KEY/)
+  assert.match(html, /••••••••abcd/)
+  assert.match(html, /拉取模型/)
+  assert.equal(page.findAll((node) => node.type === 'input' && node.props.type === 'password').length, 1)
+})
+
+await check('a ratio click marks the page dirty and Save posts only the touched field', async () => {
+  const page = await openSettings()
+  const nine = first(
+    page.findAll((node) => hasClass(node, 'dsh-vg-segment') && textOf(node) === '9:16'),
+    'the aspect control must offer 9:16',
+  )
+  nine.props.onClick()
+  await page.render()
+  assert.match(page.html(), /有未保存的修改/)
+  const save = first(page.findAll((node) => hasClass(node, 'is-primary')), 'a Save button must exist')
+  assert.equal(save.props.disabled, false)
+  fetchLog.length = 0
+  save.props.onClick()
+  await page.render()
+  const posted = fetchLog.find((entry) => entry.url === '/plugins/dsh-video-gen/settings' && entry.method === 'POST')
+  assert.ok(posted !== undefined, 'Save must POST to the settings route')
+  const body = JSON.parse(String(posted.body))
+  assert.deepEqual(Object.keys(body.values), ['defaultAspectRatio'])
+  assert.equal(body.values.defaultAspectRatio, '9:16')
+  assert.match(page.html(), /已保存/)
+  assert.equal(page.html().includes('有未保存的修改'), false)
+  assert.equal(first(page.findAll((node) => hasClass(node, 'is-primary')), 'Save').props.disabled, true)
+})
+
+await check('selecting a provider from the defaults marks it in the catalog', async () => {
+  const page = await openSettings()
+  const select = first(page.findAll((node) => node.type === 'select'), 'the provider select must exist')
+  select.props.onChange({ target: { value: 'sora' } })
+  await page.render()
+  const marked = page.findAll((node) => hasClass(node, 'is-default'))
+  assert.equal(marked.length, 1)
+  assert.match(textOf(marked[0]), /Sora/)
+  assert.equal(first(page.findAll((node) => node.type === 'select'), 'select').props.value, 'sora')
+})
+
+await check('a provider field edits the draft instead of saving immediately', async () => {
+  const page = await openSettings()
+  page.findAll((node) => hasClass(node, 'dsh-vg-provider-toggle'))[8].props.onClick()
+  await page.render()
+  const baseURL = first(
+    page.findAll((node) => node.type === 'input' && String(node.props.value ?? '').includes('relay.example')),
+    'the relay card must offer a base URL input filled with the saved address',
+  )
+  fetchLog.length = 0
+  baseURL.props.onChange({ target: { value: 'https://my-relay.example/v1' } })
+  await page.render()
+  assert.equal(fetchLog.filter((entry) => entry.method === 'POST').length, 0, 'typing must not save')
+  assert.match(page.html(), /有未保存的修改/)
+  assert.match(page.html(), /my-relay\.example/)
+  // The draft reaches the request only when Save is pressed.
+  first(page.findAll((node) => hasClass(node, 'is-primary')), 'a Save button must exist').props.onClick()
+  await page.render()
+  const posted = fetchLog.find((entry) => entry.url === '/plugins/dsh-video-gen/settings' && entry.method === 'POST')
+  assert.ok(posted !== undefined, 'Save must post the edited address')
+  assert.equal(JSON.parse(String(posted.body)).values.compatBaseURL, 'https://my-relay.example/v1')
+})
+
+await check('a key typed into a provider card posts to the credentials route and clears', async () => {
+  const page = await openSettings()
+  page.findAll((node) => hasClass(node, 'dsh-vg-provider-toggle'))[0].props.onClick()
+  await page.render()
+  const password = first(
+    page.findAll((node) => node.type === 'input' && node.props.type === 'password'),
+    'the credential row needs a password input',
+  )
+  // The save button stays disabled until something is typed.
+  assert.equal(first(page.findAll((node) => node.type === 'button' && textOf(node) === '保存密钥'), 'a save-key button must exist').props.disabled, true)
+  password.props.onChange({ target: { value: '  sk-test-1234  ' } })
+  await page.render()
+  assert.match(page.html(), /sk-test-1234/)
+  fetchLog.length = 0
+  const submit = first(page.findAll((node) => node.type === 'button' && textOf(node) === '保存密钥'), 'a save-key button must exist')
+  assert.equal(submit.props.disabled, false)
+  submit.props.onClick()
+  await page.render()
+  const posted = fetchLog.find((entry) => entry.url === '/plugins/dsh-video-gen/credentials' && entry.method === 'POST')
+  assert.ok(posted !== undefined, 'saving a key must POST to the credentials route')
+  const body = JSON.parse(String(posted.body))
+  assert.equal(body.ref, 'KLING_ACCESS_KEY')
+  assert.equal(body.value, 'sk-test-1234', 'the value is trimmed before it is stored')
+  assert.equal(page.html().includes('sk-test-1234'), false, 'the typed key must be cleared after it is stored')
+})
+
+await check('a stored key offers a Clear control that unsets the reference', async () => {
+  const page = await openSettings()
+  page.findAll((node) => hasClass(node, 'dsh-vg-provider-toggle'))[1].props.onClick()
+  await page.render()
+  const clear = first(page.findAll((node) => node.type === 'button' && textOf(node) === '清除'), 'a configured key must offer Clear')
+  fetchLog.length = 0
+  clear.props.onClick()
+  await page.render()
+  const posted = fetchLog.find((entry) => entry.url === '/plugins/dsh-video-gen/credentials' && entry.method === 'POST')
+  assert.ok(posted !== undefined, 'Clear must POST to the credentials route')
+  const body = JSON.parse(String(posted.body))
+  assert.equal(body.ref, 'ARK_API_KEY')
+  assert.equal(body.action, 'unset')
+})
+
+await check('the reference name is editable and travels with the key', async () => {
+  const page = await openSettings()
+  page.findAll((node) => hasClass(node, 'dsh-vg-provider-toggle'))[3].props.onClick()
+  await page.render()
+  const ref = first(
+    page.findAll((node) => node.type === 'input' && hasClass(node, 'dsh-vg-ref')),
+    'the credential row must expose its reference name',
+  )
+  assert.equal(ref.props.value, 'ZHIPUAI_API_KEY')
+  ref.props.onChange({ target: { value: 'MY_ZHIPU_KEY' } })
+  await page.render()
+  const password = first(page.findAll((node) => node.type === 'input' && node.props.type === 'password'), 'a key field must exist')
+  password.props.onChange({ target: { value: 'zp-secret' } })
+  await page.render()
+  fetchLog.length = 0
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '保存密钥'), 'a save-key button must exist').props.onClick()
+  await page.render()
+  const posted = fetchLog.find((entry) => entry.url === '/plugins/dsh-video-gen/credentials')
+  assert.ok(posted !== undefined, 'the key must reach the credentials route')
+  assert.equal(JSON.parse(String(posted.body)).ref, 'MY_ZHIPU_KEY')
+})
+
+await check('the Test button posts to the probe route and reports the outcome', async () => {
+  const page = await openSettings()
+  page.findAll((node) => hasClass(node, 'dsh-vg-provider-toggle'))[0].props.onClick()
+  await page.render()
+  const test = first(page.findAll((node) => node.type === 'button' && textOf(node) === '测试'), 'a Test button must exist')
+  fetchLog.length = 0
+  test.props.onClick()
+  await page.render()
+  const posted = fetchLog.find((entry) => entry.url === '/plugins/dsh-video-gen/probe')
+  assert.ok(posted !== undefined, 'Test must POST to the probe route')
+  assert.equal(JSON.parse(String(posted.body)).provider, 'kling')
+  assert.match(page.html(), /凭据可用/)
+  assert.match(page.html(), /42 ms/)
+})
+
+await check('the model picker is a select with a default, the suggestions, and a custom branch', async () => {
+  const page = await openSettings()
+  page.findAll((node) => hasClass(node, 'dsh-vg-provider-toggle'))[0].props.onClick()
+  await page.render()
+  const select = first(
+    page.findAll((node) => node.type === 'select' && hasClass(node, 'dsh-vg-model-select')),
+    'the provider card must render a model select, not a free-text box',
+  )
+  const options = page.findAll((node) => node.type === 'option').map((node) => String(node.props.value ?? ''))
+  // The blank option is the provider default, and every documented id is offered.
+  assert.ok(options.includes(''), 'the select needs a provider-default option')
+  assert.ok(options.includes('kling-v2-1'))
+  assert.ok(options.includes('kling-v1-6'))
+  assert.ok(options.includes('__custom__'), 'the select needs a hand-typed branch')
+  assert.equal(select.props.value, '', 'an empty saved model selects the provider default')
+  // Choosing a documented id records it in the draft.
+  select.props.onChange({ target: { value: 'kling-v1-6' } })
+  await page.render()
+  assert.match(page.html(), /有未保存的修改/)
+  const after = first(page.findAll((node) => node.type === 'select' && hasClass(node, 'dsh-vg-model-select')), 'the select must still be there')
+  assert.equal(after.props.value, 'kling-v1-6')
+  assert.equal(page.findAll((node) => node.type === 'input' && node.props.placeholder === '准确的模型 ID，例如 veo3_fast').length, 0, 'a documented id needs no text box')
+})
+
+await check('switching a provider to a custom id reveals a text box and can pin the id', async () => {
+  const page = await openSettings()
+  page.findAll((node) => hasClass(node, 'dsh-vg-provider-toggle'))[2].props.onClick()
+  await page.render()
+  const select = first(page.findAll((node) => node.type === 'select' && hasClass(node, 'dsh-vg-model-select')), 'a model select must exist')
+  select.props.onChange({ target: { value: '__custom__' } })
+  await page.render()
+  const custom = first(
+    page.findAll((node) => node.type === 'input' && node.props.placeholder === '准确的模型 ID，例如 veo3_fast'),
+    'the custom branch must reveal a text box',
+  )
+  custom.props.onChange({ target: { value: 'my-hailuo-alias' } })
+  await page.render()
+  fetchLog.length = 0
+  const pin = first(page.findAll((node) => node.type === 'button' && textOf(node) === '记入列表'), 'an unknown id must offer "keep in list"')
+  pin.props.onClick()
+  await page.render()
+  const posted = fetchLog.find((entry) => entry.url === '/plugins/dsh-video-gen/models' && entry.method === 'POST')
+  assert.ok(posted !== undefined, 'pinning must POST the id to the models route')
+  const body = JSON.parse(String(posted.body))
+  assert.equal(body.provider, 'hailuo')
+  assert.ok(body.models.includes('my-hailuo-alias'))
+  // The pinned id is now a real option of the select.
+  const options = page.findAll((node) => node.type === 'option').map((node) => String(node.props.value ?? ''))
+  assert.ok(options.includes('my-hailuo-alias'))
+})
+
+await check('a cached model list is offered without another network call', async () => {
+  // The stub keeps a Host-side cache; a second mount must arrive pre-populated.
+  modelCache.zhipu = { models: ['cogvideox-3', 'my-cog-alias'], fetchedAt: '2026-11-28T14:00:00.000Z', source: 'manual' }
+  const page = await openSettings()
+  page.findAll((node) => hasClass(node, 'dsh-vg-provider-toggle'))[3].props.onClick()
+  await page.render()
+  const options = page.findAll((node) => node.type === 'option').map((node) => String(node.props.value ?? ''))
+  assert.ok(options.includes('my-cog-alias'), 'a cached id must be selectable on first render')
+  assert.match(page.html(), /模型列表已缓存/)
+  delete modelCache.zhipu
+})
+
+await check('a saved id the select does not know opens in the custom branch', async () => {
+  const page = await openSettings()
+  page.findAll((node) => hasClass(node, 'dsh-vg-provider-toggle'))[7].props.onClick()
+  await page.render()
+  const select = first(page.findAll((node) => node.type === 'select' && hasClass(node, 'dsh-vg-model-select')), 'a model select must exist')
+  select.props.onChange({ target: { value: '__custom__' } })
+  await page.render()
+  const custom = first(page.findAll((node) => node.type === 'input' && node.props.placeholder === '准确的模型 ID，例如 veo3_fast'), 'the custom text box must exist')
+  custom.props.onChange({ target: { value: 'gen4-private' } })
+  await page.render()
+  // After a rerender the select must show the custom branch, not the first
+  // documented option, which would silently look like a different model.
+  const reopened = first(page.findAll((node) => node.type === 'select' && hasClass(node, 'dsh-vg-model-select')), 'the select must still exist')
+  assert.equal(reopened.props.value, '__custom__')
+})
+
+await check('the models button refetches when a list is already cached', async () => {
+  modelCache.sora = { models: ['sora-2'], fetchedAt: '2026-11-28T14:00:00.000Z', source: 'live' }
+  const page = await openSettings()
+  page.findAll((node) => hasClass(node, 'dsh-vg-provider-toggle'))[5].props.onClick()
+  await page.render()
+  const refetch = first(page.findAll((node) => node.type === 'button' && textOf(node) === '重新拉取'), 'a cached list must offer Refetch')
+  fetchLog.length = 0
+  refetch.props.onClick()
+  await page.render()
+  assert.ok(fetchLog.some((entry) => entry.url.includes('provider=sora') && entry.url.includes('refresh=1')), 'Refetch must ask for a live list')
+  delete modelCache.sora
+})
+
+await check('the summary view is one line, not the whole form', async () => {
+  const page = mountComponent(componentFor('plugins.bundle.config'), { view: 'summary', locale: localeOf('zh'), credentials: credentialRemote })
+  await page.render()
+  assert.match(page.html(), /默认提供商/)
+  assert.match(page.html(), /Seedance/)
+  assert.equal(page.html().includes('dsh-vg-provider'), false)
+})
+
+const failed = results.filter((entry) => !entry.ok)
+for (const entry of results) console.log(`${entry.ok ? 'PASS' : 'FAIL'}  ${entry.name}${entry.ok ? '' : `\n        ${entry.error}`}`)
+console.log(`\n${String(results.length - failed.length)}/${String(results.length)} checks passed`)
+if (failed.length > 0) process.exitCode = 1

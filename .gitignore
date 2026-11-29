@@ -1,0 +1,17 @@
+node_modules/
+.pnpm-store/
+dist/
+build/
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# local harness state and downloaded clips
+*.mp4
+*.webm
+*.mov
+state.json
+.vscode/
+.idea/

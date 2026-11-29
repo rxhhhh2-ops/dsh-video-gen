@@ -1,0 +1,12 @@
+# dsh-video-gen bundle patch.
+# Inserts the Host plugin row. Per-provider settings live under this row's
+# `config`, so changing a key reference or base URL is a patch edit rather than
+# a code edit.
+- insert:
+    - id: video-gen
+      name: dsh-video-gen
+      config:
+        provider: seedance
+        defaultAspectRatio: 16:9
+        saveToWorkspace: true
+        workspaceFolder: videos

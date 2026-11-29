@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "dsh-video-gen",
+    "description": "Generate video clips from a text prompt or a first-frame image through Kling, Seedance, MiniMax, Zhipu, Veo, Sora, Wan, Runway, or an OpenAI-compatible relay, and save every clip into the session workspace for ffmpeg.",
+    "detail": "docs/DETAIL.md"
+  }
+}

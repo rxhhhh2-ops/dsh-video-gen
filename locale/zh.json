@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "dsh-video-gen",
+    "description": "通过可灵、Seedance、MiniMax、智谱、Veo、Sora、通义万相、Runway 或 OpenAI 兼容中转，用文字或首帧图片生成视频片段，并把每一段保存到会话工作区，方便 ffmpeg 拼接。",
+    "detail": "docs/DETAIL.md"
+  }
+}
