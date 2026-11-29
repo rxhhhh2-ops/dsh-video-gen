@@ -1,4 +1,4 @@
-/**
+﻿/**
  * dsh-video-gen — text-to-video / image-to-video tools for DeepSeek Harness.
  *
  * Each generating tool submits a provider task, polls it with the call's
@@ -650,6 +650,19 @@ export function apply(ctx, config = {}) {
   })
 
   /**
+   * The directory a workbench clip is saved under.
+   *
+   * `process.cwd()` is the harness's own launch directory, not the user's
+   * project, and a workbench job has no request to read a session from. The
+   * last workspace the tools touched is a better answer, and it is also the
+   * root the preview route already trusts.
+   */
+  const workbenchRoot = () => {
+    for (const root of knownWorkspaceRoots) return root
+    return process.cwd()
+  }
+
+  /**
    * Materialize one image asset as a readable file.
    *
    * An asset may point at a workspace file or at a durable attachment; either
@@ -660,7 +673,7 @@ export function apply(ctx, config = {}) {
     if (typeof asset?.workspacePath === 'string' && asset.workspacePath.length > 0) {
       const candidate = isAbsolute(asset.workspacePath)
         ? asset.workspacePath
-        : resolve(process.cwd(), asset.workspacePath)
+        : resolve(workbenchRoot(), asset.workspacePath)
       const info = await stat(candidate).catch(() => undefined)
       if (info?.isFile() === true) return { ok: true, path: candidate }
       return { ok: false, error: `素材文件不存在：${asset.workspacePath}` }
@@ -688,7 +701,7 @@ export function apply(ctx, config = {}) {
    */
   const resolveRunPath = async (run, attachments = ctx.attachments) => {
     if (typeof run?.savedTo === 'string' && run.savedTo.length > 0) {
-      const absolute = isAbsolute(run.savedTo) ? run.savedTo : resolve(process.cwd(), run.savedTo)
+      const absolute = isAbsolute(run.savedTo) ? run.savedTo : resolve(workbenchRoot(), run.savedTo)
       const info = await stat(absolute).catch(() => undefined)
       if (info?.isFile() === true) return absolute
     }
@@ -718,7 +731,7 @@ export function apply(ctx, config = {}) {
     }
     const maxImageBytes = attachments.imageLimits.maxImageBytes
     const frame = typeof firstFrame?.path === 'string' && firstFrame.path.length > 0
-      ? await readFrame(firstFrame.path, { workspaceRoot: process.cwd(), maxImageBytes })
+      ? await readFrame(firstFrame.path, { workspaceRoot: workbenchRoot(), maxImageBytes })
       : undefined
 
     const result = await runProvider(provider, {
@@ -768,17 +781,22 @@ export function apply(ctx, config = {}) {
     if (result.notice !== undefined) value.warnings.push(result.notice)
 
     const folder = String(cfg.workspaceFolder ?? DEFAULT_WORKSPACE_FOLDER).replace(/^[/\\]+/, '')
+    // A workbench job may run with no request context, where `process.cwd()` is
+    // the harness's own launch directory rather than the user's project. The
+    // session's working directory is the honest root when one is known; the
+    // attachment already holds the durable copy either way.
+    const workspaceRoot = workbenchRoot()
     try {
       const saved = await moveIntoWorkspace({
         tempPath: downloaded.path,
         tempDir: downloaded.dir,
-        workspaceRoot: process.cwd(),
+        workspaceRoot,
         folder: folder.length > 0 ? folder : DEFAULT_WORKSPACE_FOLDER,
         stem,
         mediaType: downloaded.mediaType,
         signal,
       })
-      const rel = relative(process.cwd(), saved)
+      const rel = relative(workspaceRoot, saved)
       value.savedTo = rel.length > 0 && !rel.startsWith('..') ? rel.split(sep).join('/') : saved
     } catch (error) {
       await rm(downloaded.dir, { recursive: true, force: true }).catch(() => {})
@@ -799,7 +817,7 @@ export function apply(ctx, config = {}) {
       sha256: downloaded.sha256,
       ...value.savedTo === undefined ? {} : { savedTo: value.savedTo },
       durationSeconds: node.durationSeconds,
-    }, { workspaceRoot: process.cwd() }).catch(() => {})
+    }, { workspaceRoot: workbenchRoot() }).catch(() => {})
     return value
   }
 
