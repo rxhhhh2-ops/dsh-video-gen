@@ -174,6 +174,32 @@ const appended = []
 globalThis.document = {
   head: { appendChild: (node) => appended.push(node) },
   createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
+  addEventListener() {},
+  removeEventListener() {},
+}
+
+/**
+ * Track every interval the components start.
+ *
+ * The workbench polls the job endpoint while a generation is running, and a
+ * live interval would keep this process alive forever. Clearing them at the end
+ * lets the runner exit on its own instead of being killed.
+ */
+const intervals = new Set()
+const nativeSetInterval = globalThis.setInterval
+const nativeClearInterval = globalThis.clearInterval
+globalThis.setInterval = (fn, ms, ...rest) => {
+  const id = nativeSetInterval(fn, ms, ...rest)
+  intervals.add(id)
+  return id
+}
+globalThis.clearInterval = (id) => {
+  intervals.delete(id)
+  return nativeClearInterval(id)
+}
+function clearAllIntervals() {
+  for (const id of intervals) nativeClearInterval(id)
+  intervals.clear()
 }
 
 // --- A fake page module loader ----------------------------------------------
@@ -278,6 +304,136 @@ let settingsMode = 'ready'
 /** The Host's on-disk model cache, mutated by the fetch stub exactly like the real route. */
 const modelCache = {}
 
+/** A workbench document the stub serves and mutates, mirroring the real route. */
+const workbenchDoc = {
+  id: 'wf_demo',
+  name: '示例剧情',
+  globalPrompt: '水彩画风，柔光',
+  params: { provider: null, model: null, resolution: null, fps: null, seed: null, motionStrength: null },
+  continuationDefaults: { tailSkipFrames: 2 },
+  export: { transition: 'fade', transitionMs: 500 },
+  selectedChainHead: 'node_a',
+  nodes: [
+    {
+      id: 'node_a',
+      title: '开场',
+      x: 40,
+      y: 60,
+      durationSeconds: 5,
+      globalPromptOverride: '',
+      assets: [{ id: 'asset_1', kind: 'background', name: '森林背景', attachmentId: 'sha256:bg', mediaType: 'image/png', bytes: 8 }],
+      segments: [
+        { id: 'seg_1', startSec: 0, endSec: 2, text: '@森林背景 晨雾散去' },
+        { id: 'seg_2', startSec: 2, endSec: 9, text: '@森林背景 镜头推进' },
+      ],
+      paramsOverride: null,
+      status: 'succeeded',
+      runs: [{ id: 'run_a', status: 'succeeded', attachmentId: 'sha256:clipA', fileName: 'a.mp4', savedTo: 'videos/a.mp4', bytes: 1024 }],
+      currentRunId: 'run_a',
+      createdAt: '',
+      updatedAt: '',
+    },
+    {
+      id: 'node_b',
+      title: '转身',
+      x: 360,
+      y: 200,
+      durationSeconds: 4,
+      globalPromptOverride: '',
+      assets: [{ id: 'asset_2', kind: 'background', name: '海边背景', attachmentId: 'sha256:bg2', mediaType: 'image/png', bytes: 8 }],
+      segments: [{ id: 'seg_3', startSec: 0, endSec: 4, text: '@不存在的素材 挥手' }],
+      paramsOverride: null,
+      status: 'stale',
+      staleReason: '开场 已重新生成',
+      runs: [{ id: 'run_b', status: 'succeeded', attachmentId: 'sha256:clipB', fileName: 'b.mp4', savedTo: 'videos/b.mp4', bytes: 1024 }],
+      currentRunId: 'run_b',
+      createdAt: '',
+      updatedAt: '',
+    },
+  ],
+  edges: [{ id: 'edge_1', from: 'node_a', to: 'node_b', continuation: true }],
+}
+
+const workbenchLog = []
+
+/** Restore the fixture between workbench tests, since the stub mutates it. */
+function resetWorkbench() {
+  workbenchDoc.nodes = [
+    {
+      id: 'node_a',
+      title: '开场',
+      x: 40,
+      y: 60,
+      durationSeconds: 5,
+      globalPromptOverride: '',
+      assets: [{ id: 'asset_1', kind: 'background', name: '森林背景', attachmentId: 'sha256:bg', mediaType: 'image/png', bytes: 8 }],
+      segments: [
+        { id: 'seg_1', startSec: 0, endSec: 2, text: '@森林背景 晨雾散去' },
+        { id: 'seg_2', startSec: 2, endSec: 9, text: '@森林背景 镜头推进' },
+      ],
+      paramsOverride: null,
+      status: 'succeeded',
+      runs: [{ id: 'run_a', status: 'succeeded', attachmentId: 'sha256:clipA', fileName: 'a.mp4', savedTo: 'videos/a.mp4', bytes: 1024 }],
+      currentRunId: 'run_a',
+      createdAt: '',
+      updatedAt: '',
+    },
+    {
+      id: 'node_b',
+      title: '转身',
+      x: 360,
+      y: 200,
+      durationSeconds: 4,
+      globalPromptOverride: '',
+      assets: [{ id: 'asset_2', kind: 'background', name: '海边背景', attachmentId: 'sha256:bg2', mediaType: 'image/png', bytes: 8 }],
+      segments: [{ id: 'seg_3', startSec: 0, endSec: 4, text: '@不存在的素材 挥手' }],
+      paramsOverride: null,
+      status: 'stale',
+      staleReason: '开场 已重新生成',
+      runs: [{ id: 'run_b', status: 'succeeded', attachmentId: 'sha256:clipB', fileName: 'b.mp4', savedTo: 'videos/b.mp4', bytes: 1024 }],
+      currentRunId: 'run_b',
+      createdAt: '',
+      updatedAt: '',
+    },
+  ]
+  workbenchDoc.edges = [{ id: 'edge_1', from: 'node_a', to: 'node_b', continuation: true }]
+  workbenchDoc.globalPrompt = '水彩画风，柔光'
+  workbenchDoc.export = { transition: 'fade', transitionMs: 500 }
+}
+
+/** The payload the workbench route answers with, derived the way the Host does. */
+function workbenchPayload() {
+  return {
+    ...workbenchDoc,
+    derived: {
+      chains: [{ head: 'node_a', nodes: ['node_a', 'node_b'], titles: ['开场', '转身'] }],
+      busy: false,
+      job: null,
+      wellFormed: true,
+      staleNodes: workbenchDoc.nodes.filter((node) => node.status === 'stale').map((node) => ({ id: node.id, title: node.title, reason: node.staleReason })),
+      nodes: Object.fromEntries(workbenchDoc.nodes.map((node) => [node.id, {
+        segments: node.segments.map((segment) => ({
+          ...segment,
+          endSec: Math.min(segment.endSec, node.durationSeconds),
+          mentions: (segment.text.match(/@([^\s@,，。；;:：、]+)/g) ?? []).map((token) => ({
+            name: token.slice(1),
+            assetId: node.assets.find((asset) => asset.name === token.slice(1))?.id ?? null,
+          })),
+        })),
+        issues: node.segments
+          .filter((segment) => segment.endSec > node.durationSeconds)
+          .map((segment) => ({ code: 'overflow', segmentId: segment.id, message: '超出时长' })),
+        gaps: [],
+        background: node.assets.find((asset) => asset.kind === 'background')?.name ?? null,
+        continues: node.id === 'node_b',
+        playable: node.runs.length > 0,
+        currentRun: node.runs.at(-1) ?? null,
+        mentions: Object.fromEntries(node.segments.map((segment) => [segment.id, (segment.text.match(/@([^\s@,\uFF0C\u3002\uFF1B;:\uFF1A\u3001]+)/g) ?? []).map((token) => ({ name: token.slice(1), assetId: node.assets.find((asset) => asset.name === token.slice(1))?.id ?? null }))])),
+      }])),
+    },
+  }
+}
+
 function jsonResponse(body, status = 200) {
   const text = JSON.stringify(body)
   return {
@@ -353,6 +509,65 @@ globalThis.fetch = async (url, options = {}) => {
   }
   if (target.startsWith('/plugins/dsh-video-gen/gallery')) {
     return jsonResponse({ removed: 'sha256:one', keptFile: null })
+  }
+  if (target.startsWith('/plugins/dsh-video-gen/workbench-asset')) {
+    const posted = JSON.parse(String(options.body))
+    const asset = { id: `asset_${String(Date.now())}`, kind: posted.kind, name: posted.assetName, attachmentId: 'sha256:up', mediaType: 'image/png', bytes: 8 }
+    workbenchDoc.nodes[0].assets = [...workbenchDoc.nodes[0].assets, asset]
+    return jsonResponse({ asset, attachment: { attachmentId: 'sha256:up', bytes: 8 }, workflow: workbenchPayload() })
+  }
+  // The document route answers both the index (no id) and one document (with
+  // an id), so the pathname decides the shape and the query decides the target.
+  if (target.startsWith('/plugins/dsh-video-gen/workbench?') || target === '/plugins/dsh-video-gen/workbench') {
+    const url = new URL(`http://x${target}`)
+    if (options.method === 'POST') {
+      const posted = JSON.parse(String(options.body))
+      workbenchLog.push(posted)
+      if (posted.action === 'addNode') {
+        const node = {
+          id: `node_${String(workbenchDoc.nodes.length + 1)}`,
+          title: posted.title,
+          x: Number(posted.x) || 0,
+          y: Number(posted.y) || 0,
+          durationSeconds: 5,
+          globalPromptOverride: '',
+          assets: [],
+          segments: [],
+          paramsOverride: null,
+          status: 'empty',
+          runs: [],
+          createdAt: '',
+          updatedAt: '',
+        }
+        workbenchDoc.nodes = [...workbenchDoc.nodes, node]
+        return jsonResponse({ ok: true, nodeId: node.id, workflow: workbenchPayload() })
+      }
+      if (posted.action === 'addEdge') {
+        const warnings = [{ code: 'background-mismatch', signature: '森林背景→海边背景', message: '检测到前后场景背景不一致' }]
+        workbenchDoc.edges = [...workbenchDoc.edges, { id: 'edge_1', from: posted.from, to: posted.to, continuation: true }]
+        return jsonResponse({ ok: true, edgeId: 'edge_1', warnings, workflow: workbenchPayload() })
+      }
+      return jsonResponse({ ok: true, workflow: workbenchPayload() })
+    }
+    const id = url.searchParams.get('id')
+    if (id === null) {
+      return jsonResponse({
+        workflows: workbenchDoc ? [{ id: workbenchDoc.id, name: workbenchDoc.name, nodeCount: workbenchDoc.nodes.length, chainCount: 1, updatedAt: '', createdAt: '' }] : [],
+      })
+    }
+    return jsonResponse({ workflow: workbenchPayload() })
+  }
+  if (target === '/plugins/dsh-video-gen/workbench-job' && options.method === 'POST') {
+    const posted = JSON.parse(String(options.body))
+    workbenchLog.push(posted)
+    if (posted.action === 'cancel') return jsonResponse({ ok: true })
+    return jsonResponse({ ok: true, job: { id: 'job_1', status: 'running', cursor: 0, total: 2, currentNodeId: workbenchDoc.nodes[0].id, results: [] } })
+  }
+  if (target.startsWith('/plugins/dsh-video-gen/workbench-job')) {
+    return jsonResponse({ job: { id: 'job_1', status: 'running', cursor: 0, total: 2, currentNodeId: workbenchDoc.nodes[0].id, results: [] } })
+  }
+  if (target === '/plugins/dsh-video-gen/workbench-export') {
+    return jsonResponse({ ok: true, export: { fileName: '成片.mp4', bytes: 4194304 }, workflow: workbenchPayload() })
   }
   return jsonResponse({ error: `no stub for ${target}` }, 404)
 }
@@ -470,12 +685,14 @@ function first(list, what) {
   return list[0]
 }
 
-await check('the bundle registers the two cards, the gallery tab, and the settings page', () => {
+await check('the bundle registers the two cards, the gallery, the settings page, and the workbench', () => {
   mount()
   const keys = registrations.map((entry) => `${entry.name}:${entry.key ?? entry.id ?? ''}`)
   assert.deepEqual(keys.sort(), [
     'conversation.view:video-gallery',
+    'main:video-workbench',
     'plugins.bundle.config:dsh-video-gen',
+    'sidebar.panellist:video-workbench',
     'tool.call.toolview:generate_video',
     'tool.call.toolview:generate_videos',
   ])
@@ -483,6 +700,8 @@ await check('the bundle registers the two cards, the gallery tab, and the settin
   assert.equal(gallery.order, 30)
   assert.equal(typeof gallery.label, 'function')
   assert.equal(gallery.label(), '视频')
+  const icon = registrations.find((entry) => entry.name === 'sidebar.panellist')
+  assert.equal(icon.label(), '视频工作台')
 })
 
 await check('the style is appended once and carries the plugin marker', () => {
@@ -941,7 +1160,194 @@ await check('the summary view is one line, not the whole form', async () => {
   assert.equal(page.html().includes('dsh-vg-provider'), false)
 })
 
+resetWorkbench()
+await check('the workbench page opens the canvas with nodes, edges, and status dots', async () => {
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  const html = page.html()
+  // The tabs and the canvas chrome are always there.
+  assert.match(html, /画布/)
+  assert.match(html, /场景/)
+  assert.match(html, /成片/)
+  // Both scenes are on the canvas, positioned by their stored coordinates.
+  const nodes = page.findAll((node) => hasClass(node, 'dsh-vg-node'))
+  assert.ok(nodes.length >= 2, `expected at least two scenes, saw ${String(nodes.length)}`)
+  assert.ok(nodes.some((node) => String(node.props.style?.left ?? '').includes('40')))
+  // The edge is drawn, and the joined one carries the join glyph.
+  assert.match(html, /dsh-vg-edge is-joined/)
+  assert.match(html, /开场/)
+  assert.match(html, /转身/)
+  // The stale scene is flagged before the user does anything.
+  assert.match(html, /已失效/)
+  assert.match(html, /结果可能不连续/)
+})
+
+resetWorkbench()
+await check('the canvas lists the chain and offers the add-scene control', async () => {
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  const add = first(page.findAll((node) => node.type === 'button' && textOf(node) === '添加场景'), 'an add-scene button must exist')
+  fetchLog.length = 0
+  add.props.onClick()
+  await page.render()
+  const posted = fetchLog.find((entry) => entry.url === '/plugins/dsh-video-gen/workbench' && entry.method === 'POST')
+  assert.ok(posted !== undefined, 'adding a scene must POST an action')
+  assert.equal(JSON.parse(String(posted.body)).action, 'addNode')
+  assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-node')).length, 3, 'the new scene reached the canvas')
+})
+
+resetWorkbench()
+await check('linking two scenes raises the background-mismatch suggestion with both answers', async () => {
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  // The output port of the first node starts a link; a target button completes it.
+  const ports = page.findAll((node) => hasClass(node, 'dsh-vg-port-out'))
+  assert.equal(ports.length, 2)
+  ports[1].props.onMouseDown({ stopPropagation() {} })
+  await page.render()
+  const targets = page.findAll((node) => hasClass(node, 'dsh-vg-link-target'))
+  assert.ok(targets.length > 0, 'a pending link must offer targets')
+  fetchLog.length = 0
+  targets[0].props.onClick({ stopPropagation() {} })
+  await page.render()
+  const posted = fetchLog.find((entry) => entry.url === '/plugins/dsh-video-gen/workbench' && entry.method === 'POST')
+  assert.ok(posted !== undefined, 'the link must be posted')
+  assert.equal(JSON.parse(String(posted.body)).action, 'addEdge')
+  // The Host's warning becomes the dialog the PRD requires, with both buttons.
+  const html = page.html()
+  assert.match(html, /背景不一致/)
+  assert.match(html, /检测到前后场景背景不一致/)
+  assert.ok(page.findAll((node) => node.type === 'button' && textOf(node) === '关闭衔接').length > 0)
+  assert.ok(page.findAll((node) => node.type === 'button' && textOf(node) === '保持衔接').length > 0)
+})
+
+resetWorkbench()
+await check('turning the join off posts the edge change', async () => {
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  const ports = page.findAll((node) => hasClass(node, 'dsh-vg-port-out'))
+  ports[1].props.onMouseDown({ stopPropagation() {} })
+  await page.render()
+  first(page.findAll((node) => hasClass(node, 'dsh-vg-link-target')), 'a link target').props.onClick({ stopPropagation() {} })
+  await page.render()
+  fetchLog.length = 0
+  const off = first(page.findAll((node) => node.type === 'button' && textOf(node) === '关闭衔接'), 'the off button must exist')
+  off.props.onClick()
+  await page.render()
+  const posted = fetchLog.find((entry) => entry.url === '/plugins/dsh-video-gen/workbench' && entry.method === 'POST')
+  assert.ok(posted !== undefined)
+  const body = JSON.parse(String(posted.body))
+  assert.equal(body.action, 'setContinuation')
+  assert.equal(body.continuation, false)
+})
+
+resetWorkbench()
+await check('the scene tab edits the timeline and flags overflow and dangling mentions', async () => {
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  // Open the scene tab, then select the second scene from the side list.
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '场景'), 'the scene tab').props.onClick()
+  await page.render()
+  const pills = page.findAll((node) => hasClass(node, 'dsh-vg-scene-pill'))
+  assert.equal(pills.length, 2)
+  pills[1].props.onClick()
+  await page.render()
+  const html = page.html()
+  assert.match(html, /分段时间轴/)
+  assert.match(html, /素材/)
+  // The dangling @ reference and the missing background are both surfaced.
+  assert.match(html, /引用了不存在的素材/)
+  // Editing a moment's text posts the whole timeline.
+  const textInputs = page.findAll((node) => node.type === 'input' && node.props.type === 'text' && String(node.props.value ?? '').includes('挥手'))
+  assert.ok(textInputs.length > 0, 'the moment text must be editable')
+  fetchLog.length = 0
+  textInputs[0].props.onChange({ target: { value: '@海边背景 挥手' } })
+  await page.render()
+  const posted = fetchLog.find((entry) => entry.url === '/plugins/dsh-video-gen/workbench' && entry.method === 'POST')
+  assert.ok(posted !== undefined, 'editing a moment must POST setSegments')
+  assert.equal(JSON.parse(String(posted.body)).action, 'setSegments')
+})
+
+resetWorkbench()
+await check('the first scene shows its overflow moment and its timeline hint', async () => {
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '场景'), 'the scene tab').props.onClick()
+  await page.render()
+  first(page.findAll((node) => hasClass(node, 'dsh-vg-scene-pill')), 'the first scene pill').props.onClick()
+  await page.render()
+  const html = page.html()
+  // The first scene's second moment ends at 9s in a 5s scene.
+  assert.match(html, /超出时长，将被裁剪/)
+  assert.match(html, /dsh-vg-segment-row is-overflow/)
+})
+
+resetWorkbench()
+await check('generating the chain posts a start and shows progress', async () => {
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  fetchLog.length = 0
+  const generate = first(page.findAll((node) => node.type === 'button' && textOf(node) === '生成整条链'), 'the generate button')
+  generate.props.onClick()
+  await page.render()
+  const posted = fetchLog.find((entry) => entry.url === '/plugins/dsh-video-gen/workbench-job' && entry.method === 'POST')
+  assert.ok(posted !== undefined, 'generating must start a job')
+  assert.equal(JSON.parse(String(posted.body)).action, 'start')
+  const html = page.html()
+  assert.match(html, /进度/)
+  assert.match(html, /取消生成/)
+})
+
+resetWorkbench()
+await check('the stale banner offers both resolutions', async () => {
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  assert.ok(page.findAll((node) => node.type === 'button' && textOf(node) === '重新生成所有失效场景').length > 0)
+  assert.ok(page.findAll((node) => node.type === 'button' && textOf(node) === '忽略并保留旧结果').length > 0)
+})
+
+resetWorkbench()
+await check('the output tab lists the chain clips and composes a video', async () => {
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '成片'), 'the output tab').props.onClick()
+  await page.render()
+  const html = page.html()
+  assert.match(html, /合成成片/)
+  assert.equal(page.findAll((node) => node.type === 'video').length, 2, 'both scenes have a player')
+  fetchLog.length = 0
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '合成成片'), 'the compose button').props.onClick()
+  await page.render()
+  const posted = fetchLog.find((entry) => entry.url === '/plugins/dsh-video-gen/workbench-export' && entry.method === 'POST')
+  assert.ok(posted !== undefined, 'composing must post to the export route')
+  assert.match(page.html(), /成片\.mp4/)
+})
+
+resetWorkbench()
+await check('the export tabs expose the transition controls', async () => {
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  // The transition select is the one whose options include the plain
+  // concatenation, whichever row it sits in.
+  const transition = page.findAll((node) => node.type === 'select')
+    .find((node) => node.children?.some((child) => child.type === 'option' && textOf(child) === '无（直接拼接）') === true)
+  assert.ok(transition !== undefined, 'the transition select must offer a plain concatenation')
+  fetchLog.length = 0
+  transition.props.onChange({ target: { value: 'none' } })
+  await page.render()
+  const posted = fetchLog.find((entry) => entry.url === '/plugins/dsh-video-gen/workbench' && entry.method === 'POST')
+  assert.ok(posted !== undefined, 'changing the transition must POST an action')
+  assert.equal(JSON.parse(String(posted.body)).action, 'setExport')
+  assert.equal(JSON.parse(String(posted.body)).transition, 'none')
+})
+
 const failed = results.filter((entry) => !entry.ok)
+clearAllIntervals()
 for (const entry of results) console.log(`${entry.ok ? 'PASS' : 'FAIL'}  ${entry.name}${entry.ok ? '' : `\n        ${entry.error}`}`)
 console.log(`\n${String(results.length - failed.length)}/${String(results.length)} checks passed`)
 if (failed.length > 0) process.exitCode = 1
+
+// Nothing is waiting on the event loop any more, but a stray timer scheduled
+// during the last render would still hold it open; exiting explicitly keeps the
+// suite usable from a plain `node test/client.mjs` run.
+setTimeout(() => process.exit(process.exitCode ?? 0), 50).unref()

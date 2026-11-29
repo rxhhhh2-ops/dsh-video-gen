@@ -15,6 +15,7 @@
 | 播放卡片 | 生成它的那一轮对话里 |
 | 视频画廊 | 对话旁的「视频」标签页，可按提示词搜索、按提供商筛选 |
 | 设置页 | **插件** → **dsh-video-gen**，九家提供商全图形化 |
+| 剧情工作台 | 侧边栏的「视频工作台」图标：一块画布，把场景节点串成一条链 |
 
 支持：可灵、Seedance（火山方舟）、MiniMax 海螺、智谱 CogVideoX、Google Veo、OpenAI Sora、阿里通义万相（DashScope）、Runway，以及 OpenAI 兼容中转。
 
@@ -73,14 +74,33 @@
 
 ## 长视频
 
-这里没有哪家能一次出三十秒。用分镜：
+这里没有哪家能一次出三十秒。用分镜——或者交给工作台。
 
-1. 用 `generate_video` 出第 1 段，把你的参考图当 `first_frame_path`；
-2. 抽它的末帧：`ffmpeg -y -sseof -0.08 -i shot1.mp4 -update 1 -q:v 2 shot1-last.jpg`；
+### 用工作台
+
+侧边栏点开「视频工作台」，加场景，从一个节点右侧的圆点按下、再点另一个节点的「→ 名称」就能连线。然后：
+
+- 给每个场景一张背景图和几个 `@名称` 素材；
+- 写分段提示词（`0-2秒：@角色甲 微笑`、`2-5秒：@角色甲 转身`）；
+- 设时长，需要时覆盖工作流参数；
+- 点「生成整条链」。
+
+场景按顺序生成，每个衔接场景的首帧取自上一场**抽出来的尾帧**，不是它自己的图。改任何上游场景都会把后面全部标成「已失效」，但旧视频仍可播放，你自己决定重做哪些点。「合成成片」把整条链拼成一个文件，可以带叠化。
+
+两个会遇到的护栏：背景和前一场不一致时会弹建议，两个按钮「关闭衔接」「保持衔接」，不阻断；标成衔接的场景参数强制对齐上游（含 seed），因为同一张首帧换个种子看起来就像切了个镜头。
+
+### 手工做
+
+1. 用 `generate_video` 出第 1 段，把参考图当 `first_frame_path`；
+2. 抽末帧：`ffmpeg -y -sseof -0.08 -i shot1.mp4 -update 1 -q:v 2 shot1-last.jpg`；
 3. 拿这张 jpg 当第 2 段的 `first_frame_path`，提示词开头写「同一个主体，姿势从上一帧接着」；
 4. 拼接：`ffmpeg -f concat -safe 0 -i shots.txt -c copy long.mp4`；两段参数不一致时改用 `xfade` 叠化。
 
 每段只放一个动作，风格那句逐字复制，画面才不会漂。
+
+## ffmpeg
+
+工作台要调 `ffmpeg` 和 `ffprobe` 来抽尾帧、探测片段参数、合成成片。不在 PATH 里就在设置页填 `ffmpegPath` / `ffprobePath`；缺二进制时抽尾帧会直接报错，而不是悄悄拼了个空。
 
 ## 限制
 
@@ -94,14 +114,15 @@
 
 ## 测试
 
-两个脚本都离线，不发外部请求：
+三个脚本都离线，不发外部请求：
 
 ```bash
-node test/offline.mjs   # Host：注册、schema、凭据、一次完整生成、全部路由、取消
-node test/client.mjs    # Client：槽位注册、样式、卡片/画廊/设置页交互
+node test/offline.mjs     # Host：注册、schema、凭据、一次完整生成、全部路由、取消
+node test/workbench.mjs   # 工作台：图规则、时间轴、参数对齐、失效传播、导出规划、路由、整链跑通
+node test/client.mjs      # Client：槽位注册、样式、卡片/画廊/设置页/工作台交互
 ```
 
-`test/offline.mjs` 会把 `DSH_HOME` 指到临时目录、跑完删掉，不碰你真实的画廊。`test/client.mjs` 自带一套保留 hook 状态的迷你 React 和这套路由的 fetch 桩，真的去点设置页。
+`test/offline.mjs` 会把 `DSH_HOME` 指到临时目录、跑完删掉，不碰你真实的画廊。`test/workbench.mjs` 把提供商调用和尾帧抽取换成桩函数，排序、首帧来源、失效传播因此是可观察的而不是推断的。`test/client.mjs` 自带一套保留 hook 状态的迷你 React 和这套路由的 fetch 桩，真的去点设置页和画布。
 
 ## 加一家提供商
 

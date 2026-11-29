@@ -19,9 +19,22 @@ import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { CATALOG_ORDER, catalogConfigFields, catalogOf, catalogPayload, modelOptionsOf } from './lib/catalog.js'
+import * as ffmpeg from './lib/ffmpeg.js'
 import { PROVIDERS, PROVIDER_KEY_REFS, PROVIDER_LABELS, runProvider } from './lib/providers.js'
 import { listModels, probeProvider } from './lib/probe.js'
 import { clipKeyOf, clearModelList, mergeSettings, readModelCache, readModelList, readState, recordClip, removeClip, saveModelList, saveSettings, statePath } from './lib/state.js'
+import * as workbenchModel from './lib/workbench.js'
+import { createWorkbenchHandlers } from './lib/workbench-http.js'
+import { createWorkbenchRunner } from './lib/workbench-runner.js'
+import {
+  ensureExportsDir,
+  ensureTailsDir,
+  exportPathOf,
+  pruneTails,
+  readWorkflow,
+  saveWorkflow,
+  tailPathOf,
+} from './lib/workbench-store.js'
 
 /**
  * Compile one author-facing schema node into the enforced JSON Schema subset.
@@ -152,6 +165,21 @@ export const MODELS_ROUTE = '/plugins/dsh-video-gen/models'
 /** Same-origin route that reads, writes and clears credential references. */
 export const CREDENTIALS_ROUTE = '/plugins/dsh-video-gen/credentials'
 
+/** Workbench document route: list, read, create, save, delete, and node edit actions. */
+export const WORKBENCH_ROUTE = '/plugins/dsh-video-gen/workbench'
+
+/** Workbench material upload route. */
+export const WORKBENCH_ASSET_ROUTE = '/plugins/dsh-video-gen/workbench-asset'
+
+/** Workbench generation job route: start, poll, cancel, regenerate. */
+export const WORKBENCH_JOB_ROUTE = '/plugins/dsh-video-gen/workbench-job'
+
+/** Workbench join-frame preview route. */
+export const WORKBENCH_TAIL_ROUTE = '/plugins/dsh-video-gen/workbench-tail'
+
+/** Workbench composition route that joins a finished chain into one file. */
+export const WORKBENCH_EXPORT_ROUTE = '/plugins/dsh-video-gen/workbench-export'
+
 const DEFAULT_WORKSPACE_FOLDER = 'videos'
 const DEFAULT_POLL_INTERVAL_MS = 5000
 const DEFAULT_TASK_TIMEOUT_MS = 900000
@@ -200,6 +228,11 @@ const CONFIG_DEFAULTS = {
   compatBaseURL: '',
   compatModel: '',
   compatKeyRef: 'DSH_VIDEO_GEN_COMPAT_KEY',
+  // The workbench extracts join frames and composes the final video with
+  // ffmpeg. Both binaries are caller-supplied; a blank value means "look on
+  // PATH", and the workbench reports a missing binary instead of guessing.
+  ffmpegPath: '',
+  ffprobePath: '',
 }
 
 /**
@@ -615,6 +648,187 @@ export function apply(ctx, config = {}) {
       // A host that cannot host this section keeps the merged config in force.
     }
   })
+
+  /**
+   * Materialize one image asset as a readable file.
+   *
+   * An asset may point at a workspace file or at a durable attachment; either
+   * way the generator needs a path on disk, and the attachment backend already
+   * exposes one for image references.
+   */
+  const resolveAssetPath = async (asset) => {
+    if (typeof asset?.workspacePath === 'string' && asset.workspacePath.length > 0) {
+      const candidate = isAbsolute(asset.workspacePath)
+        ? asset.workspacePath
+        : resolve(process.cwd(), asset.workspacePath)
+      const info = await stat(candidate).catch(() => undefined)
+      if (info?.isFile() === true) return { ok: true, path: candidate }
+      return { ok: false, error: `素材文件不存在：${asset.workspacePath}` }
+    }
+    if (typeof asset?.attachmentId === 'string' && asset.attachmentId.length > 0) {
+      const hostPath = ctx.attachments.imageHostPath?.({
+        attachmentId: asset.attachmentId,
+        mediaType: asset.mediaType ?? 'image/jpeg',
+        bytes: Number(asset.bytes) || 0,
+        name: asset.name,
+      })
+      if (typeof hostPath === 'string' && hostPath.length > 0) return { ok: true, path: hostPath }
+      return { ok: false, error: '附件后端没有暴露本地路径，无法作为首帧' }
+    }
+    return { ok: false, error: '素材还没有图片' }
+  }
+
+  /**
+   * Resolve one stored run to a readable video path.
+   *
+   * `savedTo` is workspace-relative; the attachment is the durable copy. The
+   * workspace file wins because it is the one ffmpeg can seek in directly.
+   */
+  const resolveRunPath = async (run) => {
+    if (typeof run?.savedTo === 'string' && run.savedTo.length > 0) {
+      const absolute = isAbsolute(run.savedTo) ? run.savedTo : resolve(process.cwd(), run.savedTo)
+      const info = await stat(absolute).catch(() => undefined)
+      if (info?.isFile() === true) return absolute
+    }
+    if (typeof run?.attachmentId === 'string' && run.attachmentId.length > 0) {
+      const hostPath = ctx.attachments.fileHostPath?.({
+        attachmentId: run.attachmentId,
+        name: run.fileName ?? 'clip.mp4',
+        bytes: Number(run.bytes) || 0,
+      })
+      if (typeof hostPath === 'string' && hostPath.length > 0) return hostPath
+    }
+    return undefined
+  }
+
+  /**
+   * One workbench generation: submit, poll, download, store, and copy into the
+   * workspace, exactly like the tool path but driven by a node's own prompt and
+   * first frame.
+   */
+  const workbenchGenerate = async ({ node, run, prompt, params, firstFrame, signal }) => {
+    const cfg = current()
+    const provider = typeof params?.provider === 'string' && params.provider.length > 0
+      ? params.provider
+      : String(cfg.provider ?? 'seedance')
+    if (!PROVIDERS.includes(provider)) {
+      throw new Error(`尚未支持的视频提供商 "${provider}"`)
+    }
+    const maxImageBytes = ctx.attachments.imageLimits.maxImageBytes
+    const frame = typeof firstFrame?.path === 'string' && firstFrame.path.length > 0
+      ? await readFrame(firstFrame.path, { workspaceRoot: process.cwd(), maxImageBytes })
+      : undefined
+
+    const result = await runProvider(provider, {
+      config: cfg,
+      request: {
+        prompt,
+        model: params?.model ?? undefined,
+        duration: node.durationSeconds,
+        aspectRatio: cfg.defaultAspectRatio,
+        resolution: params?.resolution ?? undefined,
+        seed: Number.isFinite(Number(params?.seed)) ? Number(params.seed) : undefined,
+        firstFrame: frame,
+      },
+      credentials: (refName) => resolveSecret(ctx, refName),
+      signal,
+      intervalMs: cfg.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
+      timeoutMs: cfg.taskTimeoutMs ?? DEFAULT_TASK_TIMEOUT_MS,
+    })
+
+    const stem = stemOf(prompt, `wb-${node.title}`)
+    const downloaded = await streamDownload({
+      url: result.videoUrl,
+      headers: result.downloadHeaders,
+      signal,
+      maxBytes: cfg.maxVideoBytes ?? DEFAULT_MAX_VIDEO_BYTES,
+      declaredName: `${stem}.mp4`,
+    })
+    const clipName = `${stem}${extensionOf(downloaded.mediaType)}`
+    const attachment = await ctx.attachments.saveFileStream({
+      data: fileChunks(downloaded.path),
+      signal,
+      name: clipName,
+    })
+
+    const value = {
+      attachmentId: attachment.attachmentId,
+      fileName: clipName,
+      mediaType: downloaded.mediaType,
+      bytes: downloaded.bytes,
+      provider: result.provider,
+      model: result.model,
+      requestId: result.requestId,
+      status: result.status,
+      sha256: downloaded.sha256,
+      warnings: [],
+    }
+    if (result.notice !== undefined) value.warnings.push(result.notice)
+
+    const folder = String(cfg.workspaceFolder ?? DEFAULT_WORKSPACE_FOLDER).replace(/^[/\\]+/, '')
+    try {
+      const saved = await moveIntoWorkspace({
+        tempPath: downloaded.path,
+        tempDir: downloaded.dir,
+        workspaceRoot: process.cwd(),
+        folder: folder.length > 0 ? folder : DEFAULT_WORKSPACE_FOLDER,
+        stem,
+        mediaType: downloaded.mediaType,
+        signal,
+      })
+      const rel = relative(process.cwd(), saved)
+      value.savedTo = rel.length > 0 && !rel.startsWith('..') ? rel.split(sep).join('/') : saved
+    } catch (error) {
+      await rm(downloaded.dir, { recursive: true, force: true }).catch(() => {})
+      value.warnings.push(`工作区存盘失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+    // The gallery is the clip history the conversation tab lists; a workbench
+    // scene belongs there too, so a finished shot list stays browsable.
+    await rememberClip({
+      attachment,
+      name: clipName,
+      mediaType: downloaded.mediaType,
+      bytes: downloaded.bytes,
+      provider: result.provider,
+      model: result.model,
+      status: result.status,
+      requestId: result.requestId,
+      prompt,
+      sha256: downloaded.sha256,
+      ...value.savedTo === undefined ? {} : { savedTo: value.savedTo },
+      durationSeconds: node.durationSeconds,
+    }, { workspaceRoot: process.cwd() }).catch(() => {})
+    return value
+  }
+
+  /** Extract and cache one join frame for a finished run. */
+  const workbenchTail = async ({ nodeId, run, skipFrames, signal }) => {
+    signal?.throwIfAborted?.()
+    const source = await resolveRunPath(run)
+    if (source === undefined) return { ok: false, error: '上游视频文件不可用' }
+    await ensureTailsDir()
+    const target = tailPathOf(nodeId, run.id)
+    const extracted = await ffmpeg.extractTailFrame(source, target, {
+      skipFrames,
+      config: current(),
+    })
+    await pruneTails().catch(() => {})
+    return extracted
+  }
+
+  // The workbench job runner owns sequencing; this module owns the outside
+  // world it talks to.
+  const workbenchRunner = createWorkbenchRunner({
+    load: (id) => readWorkflow(id),
+    save: (workflow) => saveWorkflow(workflow),
+    generate: workbenchGenerate,
+    tail: workbenchTail,
+    resolveAsset: resolveAssetPath,
+    config: current,
+    logger: ctx.logger,
+  })
+
+  const invalidate = (workflow, nodeId, reason) => workbenchModel.invalidateDownstream(workflow, nodeId, reason)
 
   /** One generation, shared by both generating tools. */
   const generateOne = async (args, exec) => {
@@ -1040,6 +1254,41 @@ export function apply(ctx, config = {}) {
     register(PROBE_ROUTE, (req, res) => serveProbe({ req, res, ctx, current }), 'dsh-video-gen: probe route')
     register(MODELS_ROUTE, (req, res) => serveModels({ req, res, ctx, current }), 'dsh-video-gen: models route')
     register(CREDENTIALS_ROUTE, (req, res) => serveCredentials({ req, res, ctx, current }), 'dsh-video-gen: credentials route')
+
+    // The workbench: documents, materials, jobs, join frames, and composition.
+    // Its handlers live in their own module so the offline suite can mount them
+    // against stubs instead of a live web server.
+    const workbench = createWorkbenchHandlers({
+      ctx,
+      runner: workbenchRunner,
+      ffmpeg,
+      workbenchModel,
+      invalidate,
+      current,
+      ffmpegStatus: undefined,
+      routes: {
+        workbench: WORKBENCH_ROUTE,
+        asset: WORKBENCH_ASSET_ROUTE,
+        job: WORKBENCH_JOB_ROUTE,
+        tail: WORKBENCH_TAIL_ROUTE,
+        export: WORKBENCH_EXPORT_ROUTE,
+      },
+      resolveRunPath: (run) => resolveRunPath(run),
+      saveExport: async (path, name) => {
+        const handle = await open(path, 'r')
+        try {
+          return await ctx.attachments.saveFileStream({
+            data: fileChunks(path),
+            name,
+          })
+        } finally {
+          await handle.close().catch(() => {})
+        }
+      },
+    })
+    for (const route of workbench.routes) {
+      register(route.path, route.handler, `dsh-video-gen: ${route.path}`)
+    }
   })
 }
 

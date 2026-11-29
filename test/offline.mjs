@@ -184,7 +184,7 @@ await check('registers every route only once a web server exists', () => {
   module.apply(ctx, cfg({}))
   assert.equal(routes.length, 0)
   runInjections()
-  assert.equal(routes.length, 7)
+  assert.equal(routes.length, 12)
   assert.deepEqual(routes.map((route) => route.path).sort(), [
     '/plugins/dsh-video-gen/catalog',
     '/plugins/dsh-video-gen/credentials',
@@ -193,6 +193,11 @@ await check('registers every route only once a web server exists', () => {
     '/plugins/dsh-video-gen/probe',
     '/plugins/dsh-video-gen/settings',
     '/plugins/dsh-video-gen/video',
+    '/plugins/dsh-video-gen/workbench',
+    '/plugins/dsh-video-gen/workbench-asset',
+    '/plugins/dsh-video-gen/workbench-export',
+    '/plugins/dsh-video-gen/workbench-job',
+    '/plugins/dsh-video-gen/workbench-tail',
   ])
   for (const route of routes) {
     assert.equal(route.kind, 'exact')

@@ -15,6 +15,7 @@ Video generation for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-
 | Clip card | Inside the conversation turn that generated it |
 | Clip gallery | A `Clips` tab beside the conversation, filterable and searchable |
 | Settings page | **Plugins** → **dsh-video-gen**: a graphical picker for every provider |
+| Storyboard workbench | The **Video workbench** icon in the sidebar: a canvas of scene nodes joined into one chain |
 
 Providers: Kling, Seedance (Volcengine Ark), MiniMax Hailuo, Zhipu CogVideoX, Google Veo, OpenAI Sora, Alibaba Wan (DashScope), Runway, and OpenAI-compatible relays.
 
@@ -71,7 +72,22 @@ Each clip is:
 
 ## Long video
 
-No provider here renders thirty seconds in one call. Generate a shot list instead:
+No provider here renders thirty seconds in one call. Generate a shot list instead — or let the workbench do it for you.
+
+### With the workbench
+
+Open **Video workbench** in the sidebar, add scenes, and link them by dragging from a node's right dot to another node's link button. Then:
+
+- give each scene a background image and one or more `@name` materials;
+- write its timed prompt (`0-2s: @角色甲 smiles`, `2-5s: @角色甲 turns`);
+- set its duration and, if you want, override the storyboard parameters;
+- press **Generate whole chain**.
+
+Scenes run in order, and each joined scene starts from the previous scene's extracted tail frame — not from its own image. Editing any upstream scene marks everything after it **stale** while keeping the clips playable, so you can decide what to redo. **Compose video** joins the chain into one file, with an optional crossfade.
+
+Two guard rails you will meet: a background that differs from the previous scene raises a suggestion with **Turn the join off** / **Keep the join** (it never blocks), and a scene that is marked as a continuation has its parameters aligned to its upstream — seed included — because the same first frame with a different seed reads as a cut.
+
+### By hand
 
 1. Generate shot 1 with `generate_video`, using your reference image as `first_frame_path`.
 2. Extract its last frame: `ffmpeg -y -sseof -0.08 -i shot1.mp4 -update 1 -q:v 2 shot1-last.jpg`.
@@ -79,6 +95,10 @@ No provider here renders thirty seconds in one call. Generate a shot list instea
 4. Concatenate: `ffmpeg -f concat -safe 0 -i shots.txt -c copy long.mp4`, or crossfade with `xfade` when the two clips differ.
 
 Keep one action per clip, and copy the style sentence verbatim into every shot so the look does not drift.
+
+## ffmpeg
+
+The workbench shells out to `ffmpeg` and `ffprobe` to extract join frames, probe clip geometry, and compose the final video. Set `ffmpegPath` and `ffprobePath` in the settings page if they are not on `PATH`; a missing binary makes tail extraction fail loudly rather than silently joining nothing.
 
 ## Limitations
 
@@ -92,14 +112,15 @@ Keep one action per clip, and copy the style sentence verbatim into every shot s
 
 ## Test
 
-Both scripts are offline and send no external request:
+Three scripts, all offline and sending no external request:
 
 ```bash
-node test/offline.mjs   # Host: registration, schemas, credentials, one full generation, all routes, cancellation
-node test/client.mjs    # Client: slot registration, styles, and the card/gallery/settings interactions
+node test/offline.mjs     # Host: registration, schemas, credentials, one full generation, all routes, cancellation
+node test/workbench.mjs   # Workbench: graph rules, timeline, parameter alignment, staleness, export planning, routes, a whole chain
+node test/client.mjs      # Client: slot registration, styles, and the card/gallery/settings/workbench interactions
 ```
 
-`test/offline.mjs` points `DSH_HOME` at a temporary directory and deletes it afterwards, so a run never touches your real gallery. `test/client.mjs` ships a small React with working hook state plus a fetch stub for this plugin's own routes, then clicks through the settings page.
+`test/offline.mjs` points `DSH_HOME` at a temporary directory and deletes it afterwards, so a run never touches your real gallery. `test/workbench.mjs` swaps the provider call and the tail extraction for stubs, which is what makes ordering, first-frame provenance, and staleness observable instead of inferred. `test/client.mjs` ships a small React with working hook state plus a fetch stub for this plugin's own routes, then clicks through the settings page and the canvas.
 
 ## Adding a provider
 
