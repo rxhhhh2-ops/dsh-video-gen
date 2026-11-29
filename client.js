@@ -119,6 +119,7 @@ window.__ModuleLoader__.load({
 
       // Workbench
       workbenchPanel: { en: 'Video workbench', zh: '视频工作台' },
+      wbTab: { en: 'Workbench', zh: '工作台' },
       wbTitle: { en: 'Story workbench', zh: '剧情工作台' },
       wbEmpty: { en: 'No storyboard yet. Create one to lay out scenes on the canvas.', zh: '还没有工作流。新建一个，把场景摆到画布上。' },
       wbNew: { en: 'New storyboard', zh: '新建工作流' },
@@ -2098,19 +2099,29 @@ window.__ModuleLoader__.load({
 .dsh-vg-links { margin-top: 2px; }
 
 /* ---- workbench ---- */
-.dsh-vg-workbench { display: flex; flex-direction: column; gap: 10px; height: 100%; box-sizing: border-box; padding: 12px; overflow: hidden; }
+/* The page is mounted twice: as the sidebar's own panel, and as a tab inside a
+   conversation. Neither parent guarantees a height, so the page sets its own
+   floor and lets the canvas take whatever is left. */
+.dsh-vg-workbench { display: flex; flex-direction: column; gap: 10px; height: 100%; min-height: 460px; box-sizing: border-box; padding: 12px; overflow: hidden; }
 .dsh-vg-workbench-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: none; }
-.dsh-vg-workflow-select { width: auto; min-width: 180px; max-width: 280px; }
+.dsh-vg-workflow-select { width: auto; min-width: 160px; max-width: 260px; }
 .dsh-vg-workbench-body { display: flex; gap: 12px; flex: 1; min-height: 0; }
 .dsh-vg-workbench-main { display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 0; }
-.dsh-vg-workbench-side { display: flex; flex-direction: column; gap: 8px; width: 264px; flex: none; overflow: auto; }
+.dsh-vg-workbench-side { display: flex; flex-direction: column; gap: 8px; width: 248px; flex: none; overflow: auto; }
+/* A conversation panel is narrower than the full window: below this width the
+   side column drops under the canvas instead of squeezing both. */
+@media (max-width: 1100px) {
+  .dsh-vg-workbench-body { flex-direction: column-reverse; }
+  .dsh-vg-workbench-side { width: auto; max-height: 200px; }
+  .dsh-vg-workbench-main { min-height: 320px; }
+}
 .dsh-vg-workbench-actions { flex: none; }
 .dsh-vg-inline-field { flex-direction: row; align-items: center; gap: 6px; }
 .dsh-vg-textarea { resize: vertical; font-size: 12.5px; line-height: 1.5; }
 .dsh-vg-tabs { display: flex; gap: 6px; flex: none; }
 .dsh-vg-tab { font: inherit; font-size: 12.5px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.3)); background: none; color: inherit; cursor: pointer; }
 .dsh-vg-tab.is-on { background: var(--dsw-alias-brand-primary, #4c78ff); border-color: transparent; color: #fff; }
-.dsh-vg-canvas { position: relative; flex: 1; min-height: 320px; border-radius: 14px; border: 1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.24)); background: var(--dsw-alias-bg-layer-1, rgba(127,127,127,.04)); overflow: auto; }
+.dsh-vg-canvas { position: relative; flex: 1; min-height: 300px; border-radius: 14px; border: 1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.24)); background: var(--dsw-alias-bg-layer-1, rgba(127,127,127,.04)); overflow: auto; }
 .dsh-vg-canvas-hint { position: sticky; top: 6px; left: 8px; z-index: 2; display: inline-block; margin: 6px; padding: 2px 8px; border-radius: 6px; font-size: 11px; color: var(--dsw-alias-label-secondary, inherit); opacity: .65; background: var(--dsw-alias-bg-base, transparent); }
 .dsh-vg-canvas-edges { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--dsw-alias-brand-primary, #4c78ff); pointer-events: none; overflow: visible; }
 .dsh-vg-canvas-edges .dsh-vg-edge:not(.is-joined) { color: var(--dsw-alias-label-secondary, #8b93a3); }
@@ -2269,6 +2280,18 @@ window.__ModuleLoader__.load({
           label: () => makeT(locale)('galleryTab'),
           inject: () => ({ locale }),
         }, GalleryTab))
+
+        // The workbench is also a tab in the conversation's own view row, beside
+        // the gallery: that is where a user who is mid-story actually is, and
+        // making them leave the conversation to open a separate panel loses the
+        // thread they were writing.
+        ctx.slots.inject('conversation.view', () => ctx.slots.register({
+          name: 'conversation.view',
+          id: 'video-workbench-tab',
+          order: 40,
+          label: () => makeT(locale)('wbTab'),
+          inject: () => ({ locale }),
+        }, WorkbenchPage))
 
         // The plugin's own settings page in Plugins > dsh-video-gen.
         ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({

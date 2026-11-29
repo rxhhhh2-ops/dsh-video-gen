@@ -685,21 +685,23 @@ function first(list, what) {
   return list[0]
 }
 
-await check('the bundle registers the two cards, the gallery, the settings page, and the workbench', () => {
+await check('the bundle registers the two cards, both conversation tabs, the settings page, and the panel', () => {
   mount()
   const keys = registrations.map((entry) => `${entry.name}:${entry.key ?? entry.id ?? ''}`)
   assert.deepEqual(keys.sort(), [
     'conversation.view:video-gallery',
+    'conversation.view:video-workbench-tab',
     'main:video-workbench',
     'plugins.bundle.config:dsh-video-gen',
     'sidebar.panellist:video-workbench',
     'tool.call.toolview:generate_video',
     'tool.call.toolview:generate_videos',
   ])
-  const gallery = registrations.find((entry) => entry.name === 'conversation.view')
-  assert.equal(gallery.order, 30)
-  assert.equal(typeof gallery.label, 'function')
-  assert.equal(gallery.label(), '视频')
+  const views = registrations.filter((entry) => entry.name === 'conversation.view')
+  assert.equal(views.length, 2, 'the conversation view row carries the gallery and the workbench')
+  assert.deepEqual(views.map((entry) => entry.order).sort((a, b) => a - b), [30, 40])
+  assert.equal(views.find((entry) => entry.id === 'video-gallery').label(), '视频')
+  assert.equal(views.find((entry) => entry.id === 'video-workbench-tab').label(), '工作台')
   const icon = registrations.find((entry) => entry.name === 'sidebar.panellist')
   assert.equal(icon.label(), '视频工作台')
 })
