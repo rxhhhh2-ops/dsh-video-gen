@@ -1,4 +1,4 @@
-name: CI
+﻿name: CI
 
 on:
   push:
@@ -20,6 +20,8 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: Host checks
         run: node test/offline.mjs
+      - name: Workbench checks
+        run: node test/workbench.mjs
       - name: Client checks
         run: node test/client.mjs
       - name: Manifest is valid JSON with a bundle patch
