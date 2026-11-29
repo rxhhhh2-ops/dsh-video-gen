@@ -27,6 +27,7 @@ process.env.DSH_HOME = home
 
 const model = await import('../lib/workbench.js')
 const store = await import('../lib/workbench-store.js')
+const ffmpeg = await import('../lib/ffmpeg.js')
 const { createWorkbenchRunner } = await import('../lib/workbench-runner.js')
 
 /** A node with one background and one character, plus a two-segment prompt. */
@@ -777,6 +778,50 @@ await check('a malformed graph is reported instead of walked', async () => {
   assert.equal(outcome.ok, false)
   assert.equal(outcome.code, 'malformed')
   assert.equal(generateCalls.length, 0)
+})
+
+await check('the crossfade filter overlaps clips instead of shrinking the result', () => {
+  // Two 4-second clips with a 0.5s fade overlap once: 4 + 4 - 0.5 = 7.5s.
+  const graph = ffmpeg.buildCrossfadeFilter(
+    [
+      { ok: true, width: 834, height: 1112, durationSeconds: 4, codec: 'h264', frameRate: '24/1' },
+      { ok: true, width: 834, height: 1112, durationSeconds: 4, codec: 'h264', frameRate: '24/1' },
+    ],
+    { transitionMs: 500, fps: 24 },
+  )
+  assert.equal(Number(graph.durationSeconds.toFixed(3)), 7.5)
+  // The second offset is the running length minus the overlap, not the raw sum:
+  // 4 - 0.5 = 3.5.
+  assert.match(graph.filter, /offset=3\.500/)
+  assert.equal(graph.tooShort.length, 0)
+  assert.equal(graph.outLabel, 'x1')
+})
+
+await check('the crossfade filter scales mismatched clips to the first geometry', () => {
+  const graph = ffmpeg.buildCrossfadeFilter(
+    [
+      { ok: true, width: 834, height: 1112, durationSeconds: 3, codec: 'h264', frameRate: '24/1' },
+      { ok: true, width: 1280, height: 720, durationSeconds: 3, codec: 'h264', frameRate: '30/1' },
+    ],
+    { transitionMs: 400, fps: 24 },
+  )
+  // Both inputs carry the first clip's size, plus the pixel-aspect and rate fix.
+  assert.equal((graph.filter.match(/scale=834:1112/g) ?? []).length, 2)
+  assert.equal((graph.filter.match(/setsar=1/g) ?? []).length, 2)
+  assert.equal((graph.filter.match(/fps=24/g) ?? []).length, 2)
+  assert.equal(graph.width, 834)
+  assert.equal(graph.height, 1112)
+})
+
+await check('a clip no longer than the transition is reported so the caller can fall back', () => {
+  const graph = ffmpeg.buildCrossfadeFilter(
+    [
+      { ok: true, width: 640, height: 480, durationSeconds: 1, codec: 'h264', frameRate: '24/1' },
+      { ok: true, width: 640, height: 480, durationSeconds: 6, codec: 'h264', frameRate: '24/1' },
+    ],
+    { transitionMs: 2000, fps: 24 },
+  )
+  assert.deepEqual(graph.tooShort, [0], 'the first clip cannot carry a 2s fade')
 })
 
 // --- HTTP routes ------------------------------------------------------------
