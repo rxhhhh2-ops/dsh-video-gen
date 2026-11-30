@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Offline validation of the workbench: the domain model, the store, and a whole
  * chain driven end-to-end through the runner with stub adapters.
  *
@@ -1150,6 +1150,26 @@ await check('the asset route stores an image and rejects a duplicate name', asyn
     body: { workflowId: id, nodeId: 'node_nope', assetName: 'x', data: `data:image/png;base64,${png}` },
   })
   assert.equal(ghostNode.statusCode, 404)
+
+  // A click on a scene block sends only the kind: the Host names the material,
+  // and the name has to be a usable @ handle on the spot.
+  const anonymous = await callRoute(assetHandler, {
+    method: 'POST',
+    body: { workflowId: id, nodeId, kind: 'character', data: `data:image/png;base64,${png}` },
+  })
+  assert.equal(anonymous.statusCode, 200)
+  assert.equal(anonymous.json().asset.name, '角色1', 'the first free name for that kind')
+  const workflowAfter = anonymous.json().workflow
+  const nodeAfter = workflowAfter.nodes.find((node) => node.id === nodeId)
+  assert.equal(model.resolveMentions(nodeAfter, '@角色1 抬头')[0].assetId, anonymous.json().asset.id)
+
+  // A second one takes the next number instead of colliding.
+  const second = await callRoute(assetHandler, {
+    method: 'POST',
+    body: { workflowId: id, nodeId, kind: 'character', data: `data:image/png;base64,${png}` },
+  })
+  assert.equal(second.statusCode, 200)
+  assert.equal(second.json().asset.name, '角色2')
 })
 
 await check('the job route starts a chain and reports its progress', async () => {

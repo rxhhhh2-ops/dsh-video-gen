@@ -157,6 +157,12 @@ window.__ModuleLoader__.load({
       wbKindBackground: { en: 'background', zh: '背景' },
       wbKindProp: { en: 'prop', zh: '道具' },
       wbUpload: { en: 'Upload image', zh: '上传图片' },
+      wbLinkingHint: { en: 'Pick the next scene', zh: '点另一个场景完成连线' },
+      wbCancelLink: { en: 'Cancel', zh: '取消连线' },
+      wbAddAsset: { en: 'Add material', zh: '添加素材' },
+      wbNoAsset: { en: 'no material yet', zh: '还没有素材' },
+      wbPickFile: { en: 'Choose an image', zh: '选一张图片' },
+      wbAssetAdded: { en: 'Material added', zh: '素材已添加' },
       wbAssetRequired: { en: 'A scene needs a background material.', zh: '场景需要一张背景素材。' },
       wbMention: { en: 'Insert material', zh: '插入素材' },
       wbParams: { en: 'Scene parameters', zh: '场景参数' },
@@ -1107,9 +1113,15 @@ window.__ModuleLoader__.load({
     // Workbench
     // -----------------------------------------------------------------------
 
-    /** Node geometry on the canvas; small enough that ten scenes fit a screen. */
-    const NODE_WIDTH = 208
-    const NODE_HEIGHT = 104
+    /**
+     * Node geometry on the canvas.
+     *
+     * Tall enough for the material strip and two lines of prompt: a scene block
+     * is the thing a user actually works in, so it carries its own add-image
+     * buttons rather than making them open a side panel first.
+     */
+    const NODE_WIDTH = 224
+    const NODE_HEIGHT = 148
 
     /** The status label of one scene. */
     function statusText(t, status) {
@@ -1185,15 +1197,35 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** One scene node on the canvas. */
+    /**
+     * One scene node on the canvas.
+     *
+     * The block is the scene's own work surface: clicking it opens a small menu
+     * of material types (character / background / prop), which uploads straight
+     * into this scene, and its prompt text is shown underneath so the story is
+     * readable without opening the editor.
+     */
     function NodeView(props) {
-      const { node, normalized, selected, isChainMember, t, onSelect, onDragStart, onPortStart } = props
+      const {
+        node, normalized, selected, isChainMember, t,
+        onSelect, onDragStart, onPortStart, onPortComplete,
+        onAddAsset, onPickAsset, linking, menuOpen, onToggleMenu,
+      } = props
       const playable = normalized?.playable === true
+      const assets = Array.isArray(node.assets) ? node.assets : []
+      const inbound = normalized?.continues === true
+      const prompt = Array.isArray(node.segments) && node.segments.length > 0
+        ? node.segments.map((segment) => segment.text).filter((text) => text.trim().length > 0).join(' / ')
+        : ''
+
       return h('div', {
-        className: `dsh-vg-node${selected ? ' is-selected' : ''}${isChainMember ? '' : ' is-offchain'}${playable ? ' has-clip' : ''}`,
+        className: `dsh-vg-node${selected ? ' is-selected' : ''}${isChainMember ? '' : ' is-offchain'}${playable ? ' has-clip' : ''}${menuOpen ? ' is-menu' : ''}`,
         style: { left: `${String(node.x)}px`, top: `${String(node.y)}px`, width: `${String(NODE_WIDTH)}px` },
+        'data-node-id': node.id,
         onMouseDown: (event) => {
           if (event.target.closest('.dsh-vg-port') !== null) return
+          if (event.target.closest('.dsh-vg-node-menu') !== null) return
+          if (event.target.closest('.dsh-vg-node-add') !== null) return
           onSelect(node.id)
           onDragStart(event, node)
         },
@@ -1203,21 +1235,83 @@ window.__ModuleLoader__.load({
       },
       h('div', { className: 'dsh-vg-node-head' },
         h('span', { className: 'dsh-vg-node-title' }, node.title),
+        h('button', {
+          type: 'button',
+          className: 'dsh-vg-node-add',
+          title: t('wbAddAsset'),
+          // The whole point of the gesture the user asked for: click the block,
+          // pick a material kind, done — no detour through an inspector.
+          onClick: (event) => {
+            event.stopPropagation()
+            onSelect(node.id)
+            onToggleMenu(node.id)
+          },
+        }, '+'),
         h('span', { className: `dsh-vg-node-dot is-${node.status}` }),
       ),
       h('div', { className: 'dsh-vg-node-meta' },
         h('span', null, `${String(node.durationSeconds)}${t('wbSeconds')}`),
         h('span', { className: `dsh-vg-node-status is-${node.status}` }, statusText(t, node.status)),
-        normalized?.continues === true ? h('span', { className: 'dsh-vg-node-join', title: t('wbFromTail') }, '⇄') : null,
+        inbound ? h('span', { className: 'dsh-vg-node-join', title: t('wbFromTail') }, '⇄') : null,
       ),
-      h('div', { className: 'dsh-vg-node-prompt' }, node.segments?.length > 0
-        ? node.segments.map((segment) => segment.text).join(' / ').slice(0, 60)
-        : t('wbNoPrompt')),
+
+      // The material chips: each one is the `@name` a prompt can reference, and
+      // a chip with an image shows its thumbnail.
+      assets.length > 0
+        ? h('div', { className: 'dsh-vg-node-assets' },
+          assets.slice(0, 4).map((asset) => h('button', {
+            key: asset.id,
+            type: 'button',
+            className: `dsh-vg-node-asset is-${asset.kind}`,
+            title: `${t(`wbKind${asset.kind.slice(0, 1).toUpperCase()}${asset.kind.slice(1)}`)}：${asset.name}`,
+            onClick: (event) => {
+              event.stopPropagation()
+              onSelect(node.id)
+              onPickAsset(node.id)
+            },
+          }, `@${asset.name}`)),
+          assets.length > 4 ? h('span', { className: 'dsh-vg-node-asset is-more' }, `+${String(assets.length - 4)}`) : null,
+        )
+        : h('div', { className: 'dsh-vg-node-assets is-empty' },
+          h('span', { className: 'dsh-vg-hint' }, t('wbNoAsset'))),
+
+      h('div', { className: 'dsh-vg-node-prompt' },
+        prompt.length > 0 ? prompt : h('span', { className: 'is-dim' }, t('wbNoPrompt'))),
+
+      menuOpen
+        ? h('div', {
+          className: 'dsh-vg-node-menu',
+          onClick: (event) => event.stopPropagation(),
+        },
+        ['background', 'character', 'prop'].map((kind) => h('button', {
+          key: kind,
+          type: 'button',
+          className: `dsh-vg-node-menu-item is-${kind}`,
+          onClick: (event) => {
+            event.stopPropagation()
+            onToggleMenu('')
+            onAddAsset(node.id, kind)
+          },
+        },
+        h('span', { className: `dsh-vg-asset-dot is-${kind}` }),
+        t(`wbKind${kind.slice(0, 1).toUpperCase()}${kind.slice(1)}`),
+        )),
+        )
+        : null,
+
       h('div', {
         className: 'dsh-vg-port dsh-vg-port-in',
         title: t('wbContinuation'),
         onMouseUp: (event) => {
           event.stopPropagation()
+          // A link that was started on another node lands here. Click-to-link
+          // works from either end, which is why the input port is a drop target
+          // rather than decoration.
+          if (typeof linking === 'string' && linking.length > 0 && linking !== node.id) onPortComplete(linking, node.id)
+        },
+        onClick: (event) => {
+          event.stopPropagation()
+          onSelect(node.id)
         },
       }),
       h('div', {
@@ -1231,9 +1325,12 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** The storyboard canvas: nodes, edges, and a drag-to-link gesture. */
+    /** The storyboard canvas: nodes, edges, and a click-to-link gesture. */
     function Canvas(props) {
-      const { workflow, t, selectedId, linking, onStartLink, onCancelLink, onSelect, onMove, onLink, onToggleEdge, onRemoveEdge } = props
+      const {
+        workflow, t, selectedId, linking, onStartLink, onCancelLink, onSelect, onMove,
+        onLink, onToggleEdge, onRemoveEdge, onAddAsset, onPickAsset, assetMenu, onToggleAssetMenu,
+      } = props
       const derived = workflow?.derived ?? {}
       const drag = useRef(undefined)
 
@@ -1298,13 +1395,34 @@ window.__ModuleLoader__.load({
         selected: selectedId === node.id,
         isChainMember: chain.length === 0 || chain.includes(node.id),
         t,
+        linking,
+        menuOpen: assetMenu === node.id,
+        onToggleMenu: onToggleAssetMenu,
         onSelect,
         onDragStart: startDrag,
         onPortStart: onStartLink,
+        onPortComplete: (from, to) => {
+          onLink(from, to)
+        },
+        onAddAsset,
+        onPickAsset,
       })),
       linking.length > 0
-        ? h('div', { className: 'dsh-vg-canvas-linking' }, t('wbContinuation'))
+        ? h('div', { className: 'dsh-vg-canvas-linking' },
+          t('wbLinkingHint'),
+          h('button', {
+            type: 'button',
+            className: 'dsh-vg-canvas-cancel',
+            onClick: (event) => {
+              event.stopPropagation()
+              onCancelLink()
+            },
+          }, t('wbCancelLink')),
+        )
         : null,
+      // While a link is pending, every other node also offers itself as the
+      // target: clicking the block itself is the gesture, the pill is the
+      // fallback when the two blocks overlap on a crowded canvas.
       nodes.map((node) => (linking.length > 0 && node.id !== linking
         ? h('button', {
           key: `link-${node.id}`,
@@ -1614,6 +1732,12 @@ window.__ModuleLoader__.load({
       // The in-progress link lives here, not in the canvas: the canvas remounts
       // whenever the document changes, and a half-drawn link must survive that.
       const [linking, setLinking] = useState('')
+      // Which scene is waiting for an image, and what kind it will be filed as.
+      const [pendingAsset, setPendingAsset] = useState(undefined)
+      // The open material menu, held here for the same reason the pending link
+      // is: a canvas remount must not swallow a half-finished gesture.
+      const [assetMenu, setAssetMenu] = useState('')
+      const pendingInput = useRef(undefined)
       const alive = useRef(true)
 
       const loadOne = useCallback(async (id) => {
@@ -1718,8 +1842,9 @@ window.__ModuleLoader__.load({
         }
       }, [loadList, t])
 
-      const uploadAsset = useCallback(async (file, kind, name) => {
-        if (workflow === undefined || selectedId.length === 0) return
+      const uploadAsset = useCallback(async (file, kind, name, targetNodeId) => {
+        const nodeId = typeof targetNodeId === 'string' && targetNodeId.length > 0 ? targetNodeId : selectedId
+        if (workflow === undefined || nodeId.length === 0) return
         const encoded = await new Promise((resolve, reject) => {
           const reader = new FileReader()
           reader.onload = () => resolve(String(reader.result))
@@ -1729,16 +1854,30 @@ window.__ModuleLoader__.load({
         try {
           const body = await postJson(WORKBENCH_ASSET_ROUTE, {
             workflowId: workflow.id,
-            nodeId: selectedId,
+            nodeId,
             kind,
-            assetName: name.length > 0 ? name : `素材${String(Date.now()).slice(-4)}`,
+            // An empty name is answered by the Host, which derives one from the
+            // kind and the existing materials, so two uploads never collide.
+            assetName: name,
             data: encoded,
           })
-          if (alive.current) setWorkflow(body.workflow)
+          if (alive.current && body.workflow !== undefined) setWorkflow(body.workflow)
         } catch (error) {
           if (alive.current) setStatus(error instanceof Error ? error.message : String(error))
         }
       }, [workflow, selectedId])
+
+      /**
+       * Ask for one image and file it into a scene.
+       *
+       * The file input is created per call and never attached to the document:
+       * a scene block on the canvas can request an upload without owning a
+       * hidden input of its own, and the pending kind travels with the closure.
+       */
+      const pickAssetFor = useCallback((nodeId, kind) => {
+        setPendingAsset({ nodeId, kind })
+        pendingInput.current?.click?.()
+      }, [])
 
       const startJob = useCallback(async (payload) => {
         if (workflow === undefined) return
@@ -1792,6 +1931,21 @@ window.__ModuleLoader__.load({
       }
 
       return h('div', { className: 'dsh-vg-workbench' },
+        // One file input for the whole page: any scene block can ask it to open.
+        h('input', {
+          ref: pendingInput,
+          type: 'file',
+          accept: 'image/png,image/jpeg,image/webp',
+          style: { display: 'none' },
+          onChange: async (event) => {
+            const file = event.target.files?.[0]
+            const request = pendingAsset
+            if (pendingInput.current !== undefined) pendingInput.current.value = ''
+            setPendingAsset(undefined)
+            if (file === undefined || request === undefined) return
+            await uploadAsset(file, request.kind, '', request.nodeId)
+          },
+        }),
         h('div', { className: 'dsh-vg-workbench-bar' },
           h('select', {
             className: 'dsh-vg-input dsh-vg-workflow-select',
@@ -1876,6 +2030,13 @@ window.__ModuleLoader__.load({
                 onCancelLink: () => setLinking(''),
                 onSelect: setSelectedId,
                 onMove: (id, x, y) => action({ action: 'move', nodeId: id, x, y }),
+                onAddAsset: (id, kind) => pickAssetFor(id, kind),
+                onPickAsset: (id) => {
+                  setSelectedId(id)
+                  setTab('scene')
+                },
+                assetMenu,
+                onToggleAssetMenu: (id) => setAssetMenu((current) => (current === id ? '' : id)),
                 onLink: async (from, to) => {
                   setLinking('')
                   const result = await action({ action: 'addEdge', from, to })
@@ -1896,7 +2057,7 @@ window.__ModuleLoader__.load({
                   onDuration: (seconds) => action({ action: 'setDuration', nodeId: selectedId, durationSeconds: seconds }),
                   onSegments: (segments) => action({ action: 'setSegments', nodeId: selectedId, segments }),
                   onScenePrompt: (prompt) => action({ action: 'setGlobalPrompt', nodeId: selectedId, prompt }),
-                  onAssetSave: uploadAsset,
+                  onAssetSave: (file, kind, name) => uploadAsset(file, kind, name, selectedId),
                   onAssetRemove: (asset) => action({ action: 'removeAsset', nodeId: selectedId, assetId: asset.id }),
                   onParams: (params) => action({ action: 'setParams', nodeId: selectedId, params }),
                   onRegenerate: () => startJob({ action: 'regenerate', nodeId: selectedId }),
@@ -2131,7 +2292,8 @@ window.__ModuleLoader__.load({
 .dsh-vg-edge-actions { pointer-events: none; }
 .dsh-vg-canvas-linking { position: absolute; top: 8px; right: 10px; z-index: 3; font-size: 11.5px; padding: 3px 9px; border-radius: 999px; background: var(--dsw-alias-brand-primary, #4c78ff); color: #fff; }
 .dsh-vg-link-target { position: absolute; z-index: 3; font: inherit; font-size: 11.5px; padding: 3px 9px; border-radius: 999px; border: 1px dashed var(--dsw-alias-brand-primary, #4c78ff); background: var(--dsw-alias-bg-overlay, #fff); color: inherit; cursor: pointer; }
-.dsh-vg-node { position: absolute; z-index: 1; display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; box-sizing: border-box; height: 104px; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.4)); background: var(--dsw-alias-bg-overlay, #fff); cursor: grab; user-select: none; }
+.dsh-vg-node { position: absolute; z-index: 1; display: flex; flex-direction: column; gap: 5px; padding: 9px 10px; box-sizing: border-box; height: 148px; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.4)); background: var(--dsw-alias-bg-overlay, #fff); cursor: grab; user-select: none; }
+.dsh-vg-node.is-menu { z-index: 6; }
 .dsh-vg-node.is-selected { border-color: var(--dsw-alias-brand-primary, #4c78ff); box-shadow: 0 0 0 2px var(--dsw-alias-brand-primary, #4c78ff) inset; }
 .dsh-vg-node.is-offchain { opacity: .42; }
 .dsh-vg-node.has-clip { background: color-mix(in srgb, var(--dsw-alias-bg-overlay, #fff) 88%, var(--dsw-alias-state-success-primary, #2fa36b)); }
@@ -2148,7 +2310,23 @@ window.__ModuleLoader__.load({
 .dsh-vg-node-status.is-failed { color: var(--dsw-alias-state-error-primary, #c0392b); opacity: 1; }
 .dsh-vg-node-status.is-stale { color: var(--dsw-alias-state-warn-primary, #b26a00); opacity: 1; }
 .dsh-vg-node-join { margin-left: auto; opacity: .8; }
-.dsh-vg-node-prompt { font-size: 11px; line-height: 1.35; opacity: .62; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.dsh-vg-node-prompt { font-size: 11px; line-height: 1.35; opacity: .72; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; flex: 1; min-height: 0; }
+.dsh-vg-node-prompt .is-dim { opacity: .55; font-style: italic; }
+/* The scene block's own material row: chips are the @names a prompt types. */
+.dsh-vg-node-assets { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; max-height: 34px; overflow: hidden; }
+.dsh-vg-node-assets.is-empty { opacity: .6; }
+.dsh-vg-node-asset { font: inherit; font-size: 10.5px; line-height: 1.5; padding: 0 6px; border-radius: 999px; border: 1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.32)); background: var(--dsw-alias-bg-layer-2, rgba(127,127,127,.07)); color: inherit; cursor: pointer; max-width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-vg-node-asset.is-background { border-color: rgba(76,120,255,.45); }
+.dsh-vg-node-asset.is-character { border-color: rgba(47,163,107,.45); }
+.dsh-vg-node-asset.is-prop { border-color: rgba(178,106,0,.45); }
+.dsh-vg-node-asset.is-more { cursor: default; opacity: .7; }
+.dsh-vg-node-add { flex: none; width: 18px; height: 18px; padding: 0; border-radius: 6px; border: 1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.4)); background: none; color: inherit; font: inherit; font-size: 13px; line-height: 1; cursor: pointer; opacity: .75; }
+.dsh-vg-node-add:hover { opacity: 1; border-color: var(--dsw-alias-brand-primary, #4c78ff); color: var(--dsw-alias-brand-primary, #4c78ff); }
+/* A click on the block opens the material menu; it has to float above the rest. */
+.dsh-vg-node-menu { position: absolute; left: 8px; right: 8px; top: 34px; z-index: 8; display: flex; flex-direction: column; gap: 2px; padding: 5px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.36)); background: var(--dsw-alias-bg-overlay, #fff); box-shadow: 0 10px 28px rgba(0,0,0,.18); }
+.dsh-vg-node-menu-item { display: flex; align-items: center; gap: 8px; font: inherit; font-size: 12px; padding: 6px 8px; border-radius: 7px; border: 0; background: none; color: inherit; cursor: pointer; text-align: left; }
+.dsh-vg-node-menu-item:hover { background: var(--dsw-alias-bg-layer-2, rgba(127,127,127,.1)); }
+.dsh-vg-canvas-cancel { font: inherit; font-size: 11px; margin-left: 8px; padding: 1px 8px; border-radius: 999px; border: 0; background: rgba(255,255,255,.28); color: inherit; cursor: pointer; }
 .dsh-vg-port { position: absolute; top: 50%; width: 10px; height: 10px; margin-top: -5px; border-radius: 50%; background: var(--dsw-alias-bg-base, #fff); border: 2px solid var(--dsw-alias-brand-primary, #4c78ff); }
 .dsh-vg-port-in { left: -6px; }
 .dsh-vg-port-out { right: -6px; cursor: crosshair; }

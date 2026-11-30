@@ -1343,6 +1343,88 @@ await check('the export tabs expose the transition controls', async () => {
   assert.equal(JSON.parse(String(posted.body)).transition, 'none')
 })
 
+await check('a scene block offers the three material kinds when clicked', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-node-menu')).length, 0)
+  first(page.findAll((node) => hasClass(node, 'dsh-vg-node-add')), 'the add-material control').props.onClick({ stopPropagation() {} })
+  await page.render()
+  const items = page.findAll((node) => hasClass(node, 'dsh-vg-node-menu-item'))
+  assert.equal(items.length, 3, 'character, background, and prop')
+  const html = page.html()
+  assert.match(html, /背景/)
+  assert.match(html, /角色/)
+  assert.match(html, /道具/)
+})
+
+await check('the scene block lists its materials as @ chips and shows the prompt', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  const chips = page.findAll((node) => hasClass(node, 'dsh-vg-node-asset'))
+  assert.ok(chips.length >= 2, `both scenes carry one material, saw ${String(chips.length)}`)
+  assert.ok(chips.some((chip) => textOf(chip) === '@森林背景'))
+  assert.ok(chips.some((chip) => textOf(chip) === '@海边背景'))
+  // The prompt renders inside the block, not only in the editor.
+  assert.match(page.html(), /晨雾散去/)
+})
+
+await check('choosing a material kind closes the menu without uploading yet', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  first(page.findAll((node) => hasClass(node, 'dsh-vg-node-add')), 'the add control').props.onClick({ stopPropagation() {} })
+  await page.render()
+  fetchLog.length = 0
+  const background = first(
+    page.findAll((node) => hasClass(node, 'dsh-vg-node-menu-item') && textOf(node).includes('背景')),
+    'the background option',
+  )
+  background.props.onClick({ stopPropagation() {} })
+  await page.render()
+  // The menu is gone; nothing is sent until a file is actually chosen.
+  assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-node-menu')).length, 0)
+  assert.equal(fetchLog.filter((entry) => entry.url.includes('workbench-asset')).length, 0)
+})
+
+await check('a pending link completes on the target scene port as well', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  const outs = page.findAll((node) => hasClass(node, 'dsh-vg-port-out'))
+  outs[0].props.onMouseDown({ stopPropagation() {} })
+  await page.render()
+  const ports = page.findAll((node) => hasClass(node, 'dsh-vg-port-in'))
+  assert.ok(ports.length >= 2)
+  fetchLog.length = 0
+  // Scene one started the link, so its own input port must be a no-op; scene
+  // two's port is the target. Picking ports[1] is what a user actually clicks.
+  ports[0].props.onMouseUp({ stopPropagation() {} })
+  assert.equal(fetchLog.filter((entry) => entry.url === '/plugins/dsh-video-gen/workbench').length, 0, 'the source port must not link to itself')
+  ports[1].props.onMouseUp({ stopPropagation() {} })
+  await page.render()
+  const posted = fetchLog.find((entry) => entry.url === '/plugins/dsh-video-gen/workbench' && entry.method === 'POST')
+  assert.ok(posted !== undefined, 'dropping on the target input port must post addEdge')
+  const body = JSON.parse(String(posted.body))
+  assert.equal(body.action, 'addEdge')
+  assert.equal(body.from, 'node_a')
+  assert.equal(body.to, 'node_b')
+})
+
+await check('the canvas offers a cancel while a link is pending', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  first(page.findAll((node) => hasClass(node, 'dsh-vg-port-out')), 'the out port').props.onMouseDown({ stopPropagation() {} })
+  await page.render()
+  assert.match(page.html(), /点另一个场景完成连线/)
+  const cancel = first(page.findAll((node) => hasClass(node, 'dsh-vg-canvas-cancel')), 'a cancel control')
+  cancel.props.onClick({ stopPropagation() {} })
+  await page.render()
+  assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-canvas-cancel')).length, 0)
+})
+
 const failed = results.filter((entry) => !entry.ok)
 clearAllIntervals()
 for (const entry of results) console.log(`${entry.ok ? 'PASS' : 'FAIL'}  ${entry.name}${entry.ok ? '' : `\n        ${entry.error}`}`)
