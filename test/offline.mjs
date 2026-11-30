@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Offline validation of the dsh-video-gen bundle: load the Host module against
  * stub services, register the tools and the preview route, then exercise the
  * helpers and one full generation against a local fake provider.
@@ -184,7 +184,7 @@ await check('registers every route only once a web server exists', () => {
   module.apply(ctx, cfg({}))
   assert.equal(routes.length, 0)
   runInjections()
-  assert.equal(routes.length, 12)
+  assert.equal(routes.length, 13)
   assert.deepEqual(routes.map((route) => route.path).sort(), [
     '/plugins/dsh-video-gen/catalog',
     '/plugins/dsh-video-gen/credentials',
@@ -196,6 +196,7 @@ await check('registers every route only once a web server exists', () => {
     '/plugins/dsh-video-gen/workbench',
     '/plugins/dsh-video-gen/workbench-asset',
     '/plugins/dsh-video-gen/workbench-export',
+    '/plugins/dsh-video-gen/workbench-image',
     '/plugins/dsh-video-gen/workbench-job',
     '/plugins/dsh-video-gen/workbench-tail',
   ])

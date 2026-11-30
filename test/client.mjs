@@ -1370,6 +1370,36 @@ await check('the scene block lists its materials as @ chips and shows the prompt
   assert.match(page.html(), /晨雾散去/)
 })
 
+await check('each material renders as a thumbnail fed by the image route', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  const thumbs = page.findAll((node) => node.type === 'img' && hasClass(node, 'dsh-vg-node-thumb'))
+  assert.equal(thumbs.length, 2, 'one thumbnail per material')
+  const forest = thumbs.find((thumb) => thumb.props.alt === '森林背景')
+  assert.ok(forest !== undefined, 'the thumbnail is labelled by its material name')
+  const src = String(forest.props.src ?? '')
+  // It points at the plugin's own route, never at a file path.
+  assert.match(src, /^\/plugins\/dsh-video-gen\/workbench-image\?/)
+  assert.match(src, /workflowId=wf_demo/)
+  assert.match(src, /nodeId=node_a/)
+  assert.match(src, /assetId=asset_1/)
+  // The byte count rides along so a re-upload busts the cache.
+  assert.match(src, /v=8/)
+  assert.equal(forest.props.draggable, false, 'a thumbnail must not start a drag')
+})
+
+await check('a material with no image yet still shows its @handle', async () => {
+  resetWorkbench()
+  // Strip one asset's attachment: the block must not collapse to an empty slot.
+  delete workbenchDoc.nodes[0].assets[0].attachmentId
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  const chips = page.findAll((node) => hasClass(node, 'dsh-vg-node-asset'))
+  assert.ok(chips.some((chip) => textOf(chip) === '@森林背景'))
+  assert.match(page.html(), /dsh-vg-node-thumb/, 'the img is still rendered so the browser can report a miss')
+})
+
 await check('choosing a material kind closes the menu without uploading yet', async () => {
   resetWorkbench()
   const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })

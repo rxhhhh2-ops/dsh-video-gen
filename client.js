@@ -34,6 +34,7 @@ window.__ModuleLoader__.load({
     const CREDENTIALS_ROUTE = `${ROUTE_BASE}/credentials`
     const WORKBENCH_ROUTE = `${ROUTE_BASE}/workbench`
     const WORKBENCH_ASSET_ROUTE = `${ROUTE_BASE}/workbench-asset`
+const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
     const WORKBENCH_JOB_ROUTE = `${ROUTE_BASE}/workbench-job`
     const WORKBENCH_TAIL_ROUTE = `${ROUTE_BASE}/workbench-tail`
     const WORKBENCH_EXPORT_ROUTE = `${ROUTE_BASE}/workbench-export`
@@ -1198,6 +1199,21 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * The URL a scene block uses to show one material.
+     *
+     * The browser only has an attachment reference, so this points at the
+     * plugin's own image route rather than at any file path. The byte count is
+     * part of the URL so a re-uploaded material busts the cache without the
+     * page having to track versions.
+     */
+    function imageUrlOf(workflowId, nodeId, asset) {
+      return `${WORKBENCH_IMAGE_ROUTE}?workflowId=${encodeURIComponent(String(workflowId))}`
+        + `&nodeId=${encodeURIComponent(String(nodeId))}`
+        + `&assetId=${encodeURIComponent(String(asset.id))}`
+        + `&v=${encodeURIComponent(String(asset.bytes ?? 0))}`
+    }
+
+    /**
      * One scene node on the canvas.
      *
      * The block is the scene's own work surface: clicking it opens a small menu
@@ -1207,7 +1223,7 @@ window.__ModuleLoader__.load({
      */
     function NodeView(props) {
       const {
-        node, normalized, selected, isChainMember, t,
+        node, normalized, selected, isChainMember, t, workflowId,
         onSelect, onDragStart, onPortStart, onPortComplete,
         onAddAsset, onPickAsset, linking, menuOpen, onToggleMenu,
       } = props
@@ -1255,25 +1271,34 @@ window.__ModuleLoader__.load({
         inbound ? h('span', { className: 'dsh-vg-node-join', title: t('wbFromTail') }, '⇄') : null,
       ),
 
-      // The material chips: each one is the `@name` a prompt can reference, and
-      // a chip with an image shows its thumbnail.
-      assets.length > 0
-        ? h('div', { className: 'dsh-vg-node-assets' },
-          assets.slice(0, 4).map((asset) => h('button', {
-            key: asset.id,
-            type: 'button',
-            className: `dsh-vg-node-asset is-${asset.kind}`,
-            title: `${t(`wbKind${asset.kind.slice(0, 1).toUpperCase()}${asset.kind.slice(1)}`)}：${asset.name}`,
-            onClick: (event) => {
-              event.stopPropagation()
-              onSelect(node.id)
-              onPickAsset(node.id)
-            },
-          }, `@${asset.name}`)),
-          assets.length > 4 ? h('span', { className: 'dsh-vg-node-asset is-more' }, `+${String(assets.length - 4)}`) : null,
-        )
-        : h('div', { className: 'dsh-vg-node-assets is-empty' },
-          h('span', { className: 'dsh-vg-hint' }, t('wbNoAsset'))),
+      // The material strip: a real thumbnail per material, with its @handle under
+      // it. `+` on a tile opens the material menu for that kind.
+      h('div', { className: `dsh-vg-node-assets${assets.length === 0 ? ' is-empty' : ''}` },
+        assets.slice(0, 4).map((asset) => h('button', {
+          key: asset.id,
+          type: 'button',
+          className: `dsh-vg-node-asset is-${asset.kind}`,
+          title: `${t(`wbKind${asset.kind.slice(0, 1).toUpperCase()}${asset.kind.slice(1)}`)}：${asset.name}`,
+          onClick: (event) => {
+            event.stopPropagation()
+            onSelect(node.id)
+            onPickAsset(node.id)
+          },
+        },
+        h('img', {
+          className: 'dsh-vg-node-thumb',
+          alt: asset.name,
+          loading: 'lazy',
+          draggable: false,
+          src: imageUrlOf(workflowId, node.id, asset),
+        }),
+        h('span', { className: 'dsh-vg-node-asset-name' }, `@${asset.name}`),
+        )),
+        assets.length > 4 ? h('span', { className: 'dsh-vg-node-asset is-more' }, `+${String(assets.length - 4)}`) : null,
+        assets.length === 0
+          ? h('span', { className: 'dsh-vg-hint' }, t('wbNoAsset'))
+          : null,
+      ),
 
       h('div', { className: 'dsh-vg-node-prompt' },
         prompt.length > 0 ? prompt : h('span', { className: 'is-dim' }, t('wbNoPrompt'))),
@@ -1391,6 +1416,7 @@ window.__ModuleLoader__.load({
       nodes.map((node) => h(NodeView, {
         key: node.id,
         node,
+        workflowId: workflow?.id ?? '',
         normalized: derived.nodes?.[node.id],
         selected: selectedId === node.id,
         isChainMember: chain.length === 0 || chain.includes(node.id),
@@ -2318,14 +2344,16 @@ window.__ModuleLoader__.load({
 .dsh-vg-node-join { margin-left: auto; opacity: .8; }
 .dsh-vg-node-prompt { font-size: 11px; line-height: 1.35; opacity: .72; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; flex: 1; min-height: 0; }
 .dsh-vg-node-prompt .is-dim { opacity: .55; font-style: italic; }
-/* The scene block's own material row: chips are the @names a prompt types. */
-.dsh-vg-node-assets { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; max-height: 34px; overflow: hidden; }
-.dsh-vg-node-assets.is-empty { opacity: .6; }
-.dsh-vg-node-asset { font: inherit; font-size: 10.5px; line-height: 1.5; padding: 0 6px; border-radius: 999px; border: 1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.32)); background: var(--dsw-alias-bg-layer-2, rgba(127,127,127,.07)); color: inherit; cursor: pointer; max-width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dsh-vg-node-asset.is-background { border-color: rgba(76,120,255,.45); }
-.dsh-vg-node-asset.is-character { border-color: rgba(47,163,107,.45); }
-.dsh-vg-node-asset.is-prop { border-color: rgba(178,106,0,.45); }
-.dsh-vg-node-asset.is-more { cursor: default; opacity: .7; }
+/* The scene block's own material strip: a thumbnail per material with its @handle. */
+.dsh-vg-node-assets { display: flex; align-items: flex-start; gap: 5px; flex-wrap: nowrap; flex: none; height: 52px; overflow: hidden; }
+.dsh-vg-node-assets.is-empty { align-items: center; height: 52px; opacity: .6; }
+.dsh-vg-node-asset { display: flex; flex-direction: column; align-items: center; gap: 1px; width: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; flex: none; }
+.dsh-vg-node-thumb { width: 44px; height: 44px; object-fit: cover; border-radius: 7px; display: block; background: var(--dsw-alias-bg-layer-2, rgba(127,127,127,.14)); border: 1.5px solid transparent; }
+.dsh-vg-node-asset.is-background .dsh-vg-node-thumb { border-color: rgba(76,120,255,.55); }
+.dsh-vg-node-asset.is-character .dsh-vg-node-thumb { border-color: rgba(47,163,107,.55); }
+.dsh-vg-node-asset.is-prop .dsh-vg-node-thumb { border-color: rgba(178,106,0,.55); }
+.dsh-vg-node-asset-name { font-size: 9px; line-height: 1.1; max-width: 44px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .8; }
+.dsh-vg-node-asset.is-more { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 44px; font-size: 10px; opacity: .7; cursor: default; }
 .dsh-vg-node-add { flex: none; width: 18px; height: 18px; padding: 0; border-radius: 6px; border: 1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.4)); background: none; color: inherit; font: inherit; font-size: 13px; line-height: 1; cursor: pointer; opacity: .75; }
 .dsh-vg-node-add:hover { opacity: 1; border-color: var(--dsw-alias-brand-primary, #4c78ff); color: var(--dsw-alias-brand-primary, #4c78ff); }
 /* A click on the block opens the material menu; it has to float above the rest. */

@@ -968,6 +968,14 @@ function makeHttp({ documents, probes = {}, generateError, transitions } = {}) {
       fileHostPath(ref) {
         return attachments.has(ref.attachmentId) ? `/tmp/${String(ref.attachmentId).slice(7)}` : undefined
       },
+      async *readFileStream(ref) {
+        const data = attachments.get(ref.attachmentId)
+        // A missing attachment ends the stream quietly: the route has already
+        // sent its headers, and an in-band throw would surface as an unhandled
+        // 'error' on the response rather than as a readable failure.
+        if (data === undefined) return
+        yield data
+      },
     },
   }
 
@@ -980,6 +988,7 @@ function makeHttp({ documents, probes = {}, generateError, transitions } = {}) {
     routes: {
       workbench: '/wb',
       asset: '/wb-asset',
+      image: '/wb-image',
       job: '/wb-job',
       tail: '/wb-tail',
       export: '/wb-export',
@@ -1363,6 +1372,56 @@ await check('the tail route answers 404 before any frame was extracted', async (
 // --- Wrap up ----------------------------------------------------------------
 
 await rm(home, { recursive: true, force: true })
+
+await check('the image route serves one material back as pixels', async () => {
+  const workflow = model.emptyWorkflow({ name: '缩略图' })
+  const a = scene(workflow, { title: 'A' })
+  const documents = new Map([[workflow.id, workflow]])
+  const http = makeHttp({ documents })
+  const imageHandler = http.byPath.get('/wb-image')
+
+  // The fixture's scenes point at fake workspace paths, so give this test a real
+  // attachment instead: that is the path the route falls back to.
+  const assetHandler = http.byPath.get('/wb-asset')
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').toString('base64')
+  const stored = await callRoute(assetHandler, {
+    method: 'POST',
+    body: { workflowId: workflow.id, nodeId: a.id, kind: 'prop', assetName: '道具1', data: `data:image/png;base64,${png}` },
+  })
+  assert.equal(stored.statusCode, 200)
+  const asset = stored.json().asset
+
+  const served = await callRoute(imageHandler, {
+    method: 'GET',
+    url: `/wb-image?workflowId=${workflow.id}&nodeId=${a.id}&assetId=${asset.id}`,
+  })
+  assert.equal(served.statusCode, 200)
+  assert.match(String(served.headers['content-type']), /^image\//)
+  const pixels = served.body()
+  assert.ok(pixels.length > 0, 'the bytes came back')
+  // The stored image, not an HTML error page: the PNG signature survived.
+  assert.equal(pixels.subarray(0, 4).toString('hex'), '89504e47')
+
+  // An asset id from another scene is not readable through this node.
+  const b = scene(workflow, { title: 'B', background: '海边背景', character: '角色乙' })
+  const wrongScene = await callRoute(imageHandler, {
+    method: 'GET',
+    url: `/wb-image?workflowId=${workflow.id}&nodeId=${b.id}&assetId=${asset.id}`,
+  })
+  assert.equal(wrongScene.statusCode, 404)
+
+  const ghost = await callRoute(imageHandler, {
+    method: 'GET',
+    url: `/wb-image?workflowId=${workflow.id}&nodeId=${a.id}&assetId=asset_nope`,
+  })
+  assert.equal(ghost.statusCode, 404)
+
+  const badWorkflow = await callRoute(imageHandler, {
+    method: 'GET',
+    url: `/wb-image?workflowId=wf_nope&nodeId=${a.id}&assetId=${asset.id}`,
+  })
+  assert.equal(badWorkflow.statusCode, 404)
+})
 
 const failed = results.filter((entry) => !entry.ok)
 for (const entry of results) console.log(`${entry.ok ? 'PASS' : 'FAIL'}  ${entry.name}${entry.ok ? '' : `\n        ${entry.error}`}`)

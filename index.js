@@ -171,6 +171,9 @@ export const WORKBENCH_ROUTE = '/plugins/dsh-video-gen/workbench'
 /** Workbench material upload route. */
 export const WORKBENCH_ASSET_ROUTE = '/plugins/dsh-video-gen/workbench-asset'
 
+/** Workbench material image route, so a scene block can show a thumbnail. */
+export const WORKBENCH_IMAGE_ROUTE = '/plugins/dsh-video-gen/workbench-image'
+
 /** Workbench generation job route: start, poll, cancel, regenerate. */
 export const WORKBENCH_JOB_ROUTE = '/plugins/dsh-video-gen/workbench-job'
 
@@ -1308,10 +1311,12 @@ export function apply(ctx, config = {}) {
       routes: {
         workbench: WORKBENCH_ROUTE,
         asset: WORKBENCH_ASSET_ROUTE,
+        image: WORKBENCH_IMAGE_ROUTE,
         job: WORKBENCH_JOB_ROUTE,
         tail: WORKBENCH_TAIL_ROUTE,
         export: WORKBENCH_EXPORT_ROUTE,
       },
+      resolveAsset: (asset) => resolveAssetPath(asset, jobAttachments),
       resolveRunPath: (run) => resolveRunPath(run),
       saveExport: async (path, name) => {
         const handle = await open(path, 'r')
