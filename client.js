@@ -1231,20 +1231,36 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
       const playable = normalized?.playable === true
       const assets = Array.isArray(node.assets) ? node.assets : []
       const inbound = normalized?.continues === true
+      const isLinkTarget = typeof linking === 'string' && linking.length > 0 && linking !== node.id
       const prompt = Array.isArray(node.segments) && node.segments.length > 0
         ? node.segments.map((segment) => segment.text).filter((text) => text.trim().length > 0).join(' / ')
         : ''
 
       return h('div', {
-        className: `dsh-vg-node${selected ? ' is-selected' : ''}${isChainMember ? '' : ' is-offchain'}${playable ? ' has-clip' : ''}${menuOpen ? ' is-menu' : ''}`,
+        className: `dsh-vg-node${selected ? ' is-selected' : ''}${isChainMember ? '' : ' is-offchain'}${playable ? ' has-clip' : ''}${menuOpen ? ' is-menu' : ''}${isLinkTarget ? ' is-link-target' : ''}`,
         style: { left: `${String(node.x)}px`, top: `${String(node.y)}px`, width: `${String(NODE_WIDTH)}px` },
         'data-node-id': node.id,
         onMouseDown: (event) => {
           if (event.target.closest('.dsh-vg-port') !== null) return
           if (event.target.closest('.dsh-vg-node-menu') !== null) return
           if (event.target.closest('.dsh-vg-node-add') !== null) return
+          // While a link is pending, a press on another block is aiming rather
+          // than dragging: starting a drag here would move the target instead of
+          // connecting to it.
+          if (isLinkTarget) return
           onSelect(node.id)
           onDragStart(event, node)
+        },
+        onClick: (event) => {
+          // The gesture a user actually performs: press the source dot, then
+          // click the other block. Completing only on the tiny in-port or on a
+          // floating pill meant the obvious click cancelled the link instead.
+          event.stopPropagation()
+          if (isLinkTarget) {
+            onPortComplete(linking, node.id)
+            return
+          }
+          onSelect(node.id)
         },
         role: 'button',
         tabIndex: 0,
@@ -1356,13 +1372,15 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
         title: t('wbContinuation'),
         onMouseUp: (event) => {
           event.stopPropagation()
-          // A link that was started on another node lands here. Click-to-link
-          // works from either end, which is why the input port is a drop target
-          // rather than decoration.
-          if (typeof linking === 'string' && linking.length > 0 && linking !== node.id) onPortComplete(linking, node.id)
+          // A drag that ends here completes the link.
+          if (isLinkTarget) onPortComplete(linking, node.id)
         },
         onClick: (event) => {
           event.stopPropagation()
+          if (isLinkTarget) {
+            onPortComplete(linking, node.id)
+            return
+          }
           onSelect(node.id)
         },
       }),
@@ -1419,8 +1437,10 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
 
       return h('div', {
         className: 'dsh-vg-canvas',
-        onClick: () => {
-          if (linking.length > 0) onCancelLink()
+        onClick: (event) => {
+          // Only a click on the empty canvas cancels: a click that bubbled up
+          // from a block has already been handled (or deliberately ignored).
+          if (linking.length > 0 && event.target === event.currentTarget) onCancelLink()
         },
       },
       h('div', { className: 'dsh-vg-canvas-hint' }, t('wbCanvasHint')),
@@ -2362,6 +2382,8 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
 .dsh-vg-link-target { position: absolute; z-index: 3; font: inherit; font-size: 11.5px; padding: 3px 9px; border-radius: 999px; border: 1px dashed var(--dsw-alias-brand-primary, #4c78ff); background: var(--dsw-alias-bg-overlay, #fff); color: inherit; cursor: pointer; }
 .dsh-vg-node { position: absolute; z-index: 1; display: flex; flex-direction: column; gap: 5px; padding: 9px 10px; box-sizing: border-box; height: 190px; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.4)); background: var(--dsw-alias-bg-overlay, #fff); cursor: grab; user-select: none; }
 .dsh-vg-node.is-menu { z-index: 6; }
+.dsh-vg-node.is-link-target { cursor: pointer; border-color: rgba(76,120,255,.55); }
+.dsh-vg-node.is-link-target:hover { border-color: var(--dsw-alias-brand-primary, #4c78ff); box-shadow: 0 0 0 2px rgba(76,120,255,.25); }
 .dsh-vg-node.is-selected { border-color: var(--dsw-alias-brand-primary, #4c78ff); box-shadow: 0 0 0 2px var(--dsw-alias-brand-primary, #4c78ff) inset; }
 .dsh-vg-node.is-offchain { opacity: .42; }
 .dsh-vg-node.has-clip { background: color-mix(in srgb, var(--dsw-alias-bg-overlay, #fff) 88%, var(--dsw-alias-state-success-primary, #2fa36b)); }
@@ -2403,9 +2425,12 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
 .dsh-vg-node-menu-item { display: flex; align-items: center; gap: 8px; font: inherit; font-size: 12px; padding: 6px 8px; border-radius: 7px; border: 0; background: none; color: inherit; cursor: pointer; text-align: left; }
 .dsh-vg-node-menu-item:hover { background: var(--dsw-alias-bg-layer-2, rgba(127,127,127,.1)); }
 .dsh-vg-canvas-cancel { font: inherit; font-size: 11px; margin-left: 8px; padding: 1px 8px; border-radius: 999px; border: 0; background: rgba(255,255,255,.28); color: inherit; cursor: pointer; }
-.dsh-vg-port { position: absolute; top: 50%; width: 10px; height: 10px; margin-top: -5px; border-radius: 50%; background: var(--dsw-alias-bg-base, #fff); border: 2px solid var(--dsw-alias-brand-primary, #4c78ff); }
+.dsh-vg-port { position: absolute; top: 50%; width: 12px; height: 12px; margin-top: -6px; border-radius: 50%; background: var(--dsw-alias-bg-base, #fff); border: 2px solid var(--dsw-alias-brand-primary, #4c78ff); }
+/* The visible dot is small on purpose, so the pressable area is padded out. */
+.dsh-vg-port::after { content: ''; position: absolute; inset: -7px; border-radius: 50%; }
 .dsh-vg-port-in { left: -6px; }
 .dsh-vg-port-out { right: -6px; cursor: crosshair; }
+.dsh-vg-node.is-link-target .dsh-vg-port-in { box-shadow: 0 0 0 4px rgba(76,120,255,.22); }
 .dsh-vg-inspector { display: flex; flex-direction: column; gap: 10px; flex: 1; overflow: auto; padding-right: 4px; }
 .dsh-vg-inspector-head { display: flex; align-items: center; gap: 8px; }
 .dsh-vg-title-input { font-size: 14px; font-weight: 600; }

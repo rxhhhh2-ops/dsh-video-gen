@@ -1493,6 +1493,55 @@ await check('a pending link completes on the target scene port as well', async (
   assert.equal(body.to, 'node_b')
 })
 
+await check('clicking another block completes a pending link', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  // Press the source dot, then click the other block itself: the gesture a user
+  // performs without knowing about ports.
+  first(page.findAll((node) => hasClass(node, 'dsh-vg-port-out')), 'the out port').props.onMouseDown({ stopPropagation() {} })
+  await page.render()
+  const blocks = page.findAll((node) => hasClass(node, 'dsh-vg-node'))
+  assert.equal(blocks.length, 2)
+  fetchLog.length = 0
+  blocks[1].props.onClick({ stopPropagation() {} })
+  await page.render()
+  const posted = fetchLog.find((entry) => entry.url === '/plugins/dsh-video-gen/workbench' && entry.method === 'POST')
+  assert.ok(posted !== undefined, 'clicking the target block must post addEdge')
+  const body = JSON.parse(String(posted.body))
+  assert.equal(body.action, 'addEdge')
+  assert.equal(body.from, 'node_a')
+  assert.equal(body.to, 'node_b')
+})
+
+await check('a press on the target block does not start dragging it', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  first(page.findAll((node) => hasClass(node, 'dsh-vg-port-out')), 'the out port').props.onMouseDown({ stopPropagation() {} })
+  await page.render()
+  fetchLog.length = 0
+  const blocks = page.findAll((node) => hasClass(node, 'dsh-vg-node'))
+  blocks[1].props.onMouseDown({ button: 0, target: { closest: () => null }, stopPropagation() {} })
+  await page.render()
+  // No move request: the press was consumed as aiming, not as a drag.
+  assert.equal(fetchLog.filter((entry) => String(entry.body ?? '').includes('"action":"move"')).length, 0)
+})
+
+await check('a click on the empty canvas still cancels the link', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  first(page.findAll((node) => hasClass(node, 'dsh-vg-port-out')), 'the out port').props.onMouseDown({ stopPropagation() {} })
+  await page.render()
+  assert.match(page.html(), /点另一个场景完成连线/)
+  const canvas = first(page.findAll((node) => hasClass(node, 'dsh-vg-canvas')), 'the canvas')
+  const fake = {}
+  canvas.props.onClick({ target: fake, currentTarget: fake })
+  await page.render()
+  assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-canvas-cancel')).length, 0)
+})
+
 await check('the canvas offers a cancel while a link is pending', async () => {
   resetWorkbench()
   const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
