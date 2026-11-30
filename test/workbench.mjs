@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Offline validation of the workbench: the domain model, the store, and a whole
  * chain driven end-to-end through the runner with stub adapters.
  *
@@ -924,6 +924,7 @@ async function callRoute(handler, { method = 'GET', url = '/', body } = {}) {
 /** A mounted workbench with stub ffmpeg, generation, and attachments. */
 function makeHttp({ documents, probes = {}, generateError, transitions } = {}) {
   const saved = []
+  const generateCalls = []
   const runner = createWorkbenchRunner({
     load: async (id) => documents.get(id),
     save: async (workflow) => {
@@ -932,6 +933,7 @@ function makeHttp({ documents, probes = {}, generateError, transitions } = {}) {
       return workflow
     },
     generate: async ({ node, params }) => {
+      generateCalls.push({ nodeId: node?.id, title: node?.title })
       if (generateError !== undefined) throw new Error(generateError)
       return {
         attachmentId: `sha256:clip-${node.id}`,
@@ -1020,7 +1022,7 @@ function makeHttp({ documents, probes = {}, generateError, transitions } = {}) {
     saveExport: async (path, name) => ({ attachmentId: `sha256:${name}` }),
   })
   const byPath = new Map(instance.routes.map((route) => [route.path, route.handler]))
-  return { byPath, runner, saved, documents, attachments, transitions }
+  return { byPath, runner, saved, documents, attachments, transitions, generateCalls }
 }
 
 await check('the document route lists, creates, reads, saves and deletes', async () => {
@@ -1220,6 +1222,51 @@ await check('the job route refuses an invalid chain and names the problems', asy
   assert.equal(body.code, 'invalid')
   assert.ok(body.problems.length > 0)
   assert.ok(body.problems.some((problem) => problem.code === 'no-background'))
+})
+
+await check('the validate action answers the problem list without starting a job', async () => {
+  const workflow = model.emptyWorkflow({ name: '预检' })
+  // A bare node, not the fully configured `scene` fixture: this test is about
+  // the problem list, so the scene has to actually have problems.
+  const bare = model.emptyNode({ title: 'A', x: 0, y: 0, durationSeconds: 5 })
+  workflow.nodes = [bare]
+  workflow.selectedChainHead = bare.id
+  const documents = new Map([[workflow.id, workflow]])
+  const http = makeHttp({ documents })
+  const jobHandler = http.byPath.get('/wb-job')
+
+  const refused = await callRoute(jobHandler, { method: 'POST', body: { action: 'validate', workflowId: workflow.id } })
+  assert.equal(refused.statusCode, 409)
+  assert.equal(refused.json().code, 'invalid')
+  assert.ok(refused.json().problems.length > 0)
+  assert.equal(http.generateCalls.length, 0, 'a preflight must not call the provider')
+
+  // Filling it in flips the answer, still without a job.
+  model.upsertAsset(bare, { ...model.emptyAsset('background', '背景1') })
+  bare.segments = [{ id: 'seg_1', startSec: 0, endSec: 2, text: '@背景1 抬头' }]
+  model.refreshStatus(workflow, bare)
+  const ready = await callRoute(jobHandler, { method: 'POST', body: { action: 'validate', workflowId: workflow.id } })
+  assert.equal(ready.statusCode, 200)
+  assert.equal(ready.json().dryRun, true)
+  assert.deepEqual(ready.json().titles, ['A'])
+  assert.equal(ready.json().totalSeconds, 5)
+  assert.equal(http.generateCalls.length, 0)
+  assert.equal(await http.runner.jobOf(workflow.id), undefined, 'no job was registered')
+})
+
+await check('dryRun on the start action behaves as a preflight', async () => {
+  const workflow = model.emptyWorkflow({ name: '预检别名' })
+  const bare = model.emptyNode({ title: 'A', x: 0, y: 0, durationSeconds: 5 })
+  workflow.nodes = [bare]
+  workflow.selectedChainHead = bare.id
+  const documents = new Map([[workflow.id, workflow]])
+  const http = makeHttp({ documents })
+  const jobHandler = http.byPath.get('/wb-job')
+  const dry = await callRoute(jobHandler, { method: 'POST', body: { action: 'start', workflowId: workflow.id, dryRun: true } })
+  assert.equal(dry.statusCode, 409)
+  assert.equal(dry.json().code, 'invalid')
+  assert.equal(http.generateCalls.length, 0)
+  assert.equal(bare.status, model.NODE_STATUS.empty, 'a preflight leaves the scene untouched')
 })
 
 await check('the export route refuses a chain with no clips and plans a crossfade', async () => {
