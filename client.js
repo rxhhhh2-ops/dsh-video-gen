@@ -1861,7 +1861,13 @@ window.__ModuleLoader__.load({
             assetName: name,
             data: encoded,
           })
-          if (alive.current && body.workflow !== undefined) setWorkflow(body.workflow)
+          if (alive.current && body.workflow !== undefined) {
+            setWorkflow(body.workflow)
+            // Selecting the scene that just received the image keeps the gesture
+            // coherent: the user clicked that block, so the editor and the chips
+            // should agree about which scene is current.
+            setSelectedId(nodeId)
+          }
         } catch (error) {
           if (alive.current) setStatus(error instanceof Error ? error.message : String(error))
         }
