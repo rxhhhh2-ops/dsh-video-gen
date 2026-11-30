@@ -1542,6 +1542,53 @@ await check('a click on the empty canvas still cancels the link', async () => {
   assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-canvas-cancel')).length, 0)
 })
 
+await check('a drag moves the block locally and posts once on release', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+
+  // The harness has no requestAnimationFrame, so the canvas flushes per event:
+  // what matters is that no move request is sent before the pointer is released.
+  const blocks = page.findAll((node) => hasClass(node, 'dsh-vg-node'))
+  const target = blocks[0]
+  const listeners = []
+  const document = globalThis.document
+  const originalAdd = document.addEventListener
+  const originalRemove = document.removeEventListener
+  document.addEventListener = (name, fn) => listeners.push({ name, fn })
+  document.removeEventListener = () => {}
+
+  fetchLog.length = 0
+  target.props.onMouseDown({ button: 0, clientX: 10, clientY: 10, target: { closest: () => null }, stopPropagation() {} })
+  await page.render()
+
+  const moveHandler = listeners.filter((entry) => entry.name === 'mousemove').at(-1)
+  const upHandler = listeners.filter((entry) => entry.name === 'mouseup').at(-1)
+  assert.ok(moveHandler !== undefined, 'the drag must listen on the document')
+  assert.ok(upHandler !== undefined, 'the drag must end on the document')
+
+  moveHandler.fn({ clientX: 60, clientY: 70 })
+  moveHandler.fn({ clientX: 110, clientY: 130 })
+  await page.render()
+  assert.equal(
+    fetchLog.filter((entry) => String(entry.body ?? '').includes('"action":"move"')).length,
+    0,
+    'no document write happens while the pointer is down',
+  )
+
+  upHandler.fn({})
+  await page.render()
+  const moves = fetchLog.filter((entry) => String(entry.body ?? '').includes('"action":"move"'))
+  assert.equal(moves.length, 1, 'exactly one move is posted, on release')
+  const body = JSON.parse(String(moves[0].body))
+  assert.equal(body.nodeId, 'node_a')
+  assert.equal(body.x, 140, 'the stored coordinate is the release position, not an interim one')
+  assert.equal(body.y, 180)
+
+  document.addEventListener = originalAdd
+  document.removeEventListener = originalRemove
+})
+
 await check('the canvas offers a cancel while a link is pending', async () => {
   resetWorkbench()
   const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })

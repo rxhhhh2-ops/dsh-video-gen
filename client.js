@@ -1398,7 +1398,8 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
     /** The storyboard canvas: nodes, edges, and a click-to-link gesture. */
     function Canvas(props) {
       const {
-        workflow, t, selectedId, linking, onStartLink, onCancelLink, onSelect, onMove,
+        workflow, t, selectedId, linking, onStartLink, onCancelLink, onSelect,
+        onDragMove, onDragEnd, dragPos,
         onLink, onToggleEdge, onRemoveEdge, onAddAsset, onPickAsset, assetMenu, onToggleAssetMenu,
       } = props
       const derived = workflow?.derived ?? {}
@@ -1412,27 +1413,65 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
         return found?.nodes ?? []
       }, [derived.chains, selectedId])
 
-      useEffect(() => {
-        if (drag.current === undefined) return undefined
-        const move = (event) => {
-          const current = drag.current
-          if (current === undefined) return
-          onMove(current.id, current.startX + (event.clientX - current.originX), current.startY + (event.clientY - current.originY))
-        }
-        const up = () => {
-          drag.current = undefined
-        }
-        globalThis.document?.addEventListener?.('mousemove', move)
-        globalThis.document?.addEventListener?.('mouseup', up)
-        return () => {
-          globalThis.document?.removeEventListener?.('mousemove', move)
-          globalThis.document?.removeEventListener?.('mouseup', up)
-        }
-      }, [onMove, linking])
+      // A drag updates local coordinates only. The document is written once, on
+      // release: posting on every mousemove used to mean ~60 full document
+      // rewrites per dragged second.
+      //
+      // The listeners are installed by the press rather than by an effect, so a
+      // re-render cannot tear them down in the middle of a gesture.
+      const dragFrame = useRef(undefined)
+      const stopDrag = useRef(undefined)
 
       const startDrag = (event, node) => {
         if (event.button !== 0) return
         drag.current = { id: node.id, originX: event.clientX, originY: event.clientY, startX: node.x, startY: node.y }
+
+        const flush = () => {
+          dragFrame.current = undefined
+          const pending = drag.current?.pending
+          if (pending === undefined) return
+          drag.current.pending = undefined
+          onDragMove(pending.id, pending.x, pending.y)
+        }
+        const move = (moveEvent) => {
+          const current = drag.current
+          if (current === undefined) return
+          current.pending = {
+            id: current.id,
+            x: Math.max(0, current.startX + (moveEvent.clientX - current.originX)),
+            y: Math.max(0, current.startY + (moveEvent.clientY - current.originY)),
+          }
+          // Remember it even after a frame consumed it: the release commits the
+          // last position the pointer actually reached.
+          current.last = current.pending
+          // One update per animation frame keeps a fast drag from queueing dozens
+          // of renders; without rAF (a test harness) apply immediately.
+          if (typeof globalThis.requestAnimationFrame !== 'function') {
+            flush()
+            return
+          }
+          if (dragFrame.current === undefined) dragFrame.current = globalThis.requestAnimationFrame(flush)
+        }
+        const up = () => {
+          const current = drag.current
+          drag.current = undefined
+          const pending = current?.last
+          if (dragFrame.current !== undefined && typeof globalThis.cancelAnimationFrame === 'function') {
+            globalThis.cancelAnimationFrame(dragFrame.current)
+          }
+          dragFrame.current = undefined
+          stopDrag.current?.()
+          stopDrag.current = undefined
+          if (pending !== undefined) onDragEnd(pending.id, pending.x, pending.y)
+        }
+
+        const doc = globalThis.document
+        doc?.addEventListener?.('mousemove', move)
+        doc?.addEventListener?.('mouseup', up)
+        stopDrag.current = () => {
+          doc?.removeEventListener?.('mousemove', move)
+          doc?.removeEventListener?.('mouseup', up)
+        }
       }
 
       return h('div', {
@@ -1460,9 +1499,14 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
           })
         }),
       ),
-      nodes.map((node) => h(NodeView, {
+      nodes.map((node) => {
+        // A dragged scene renders from its in-flight position, so the block
+        // follows the pointer while the document still holds the old one.
+        const held = dragPos?.[node.id]
+        const shown = held === undefined ? node : { ...node, ...held }
+        return h(NodeView, {
         key: node.id,
-        node,
+        node: shown,
         workflowId: workflow?.id ?? '',
         normalized: derived.nodes?.[node.id],
         selected: selectedId === node.id,
@@ -1479,7 +1523,8 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
         },
         onAddAsset,
         onPickAsset,
-      })),
+        })
+      }),
       linking.length > 0
         ? h('div', { className: 'dsh-vg-canvas-linking' },
           t('wbLinkingHint'),
@@ -1819,6 +1864,9 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
       // The open material menu, held here for the same reason the pending link
       // is: a canvas remount must not swallow a half-finished gesture.
       const [assetMenu, setAssetMenu] = useState('')
+      // nodeId -> {x, y} for a scene that is being dragged. The document is not
+      // touched until the pointer is released.
+      const [dragPos, setDragPos] = useState({})
       const pendingInput = useRef(undefined)
       const alive = useRef(true)
 
@@ -2117,7 +2165,17 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
                 onStartLink: setLinking,
                 onCancelLink: () => setLinking(''),
                 onSelect: setSelectedId,
-                onMove: (id, x, y) => action({ action: 'move', nodeId: id, x, y }),
+                dragPos,
+                onDragMove: (id, x, y) => setDragPos((current) => ({ ...current, [id]: { x, y } })),
+                onDragEnd: async (id, x, y) => {
+                  setDragPos((current) => {
+                    if (current[id] === undefined) return current
+                    const next = { ...current }
+                    delete next[id]
+                    return next
+                  })
+                  await action({ action: 'move', nodeId: id, x, y })
+                },
                 onAddAsset: (id, kind) => pickAssetFor(id, kind),
                 onPickAsset: (id) => {
                   setSelectedId(id)
