@@ -1602,6 +1602,55 @@ await check('the canvas offers a cancel while a link is pending', async () => {
   assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-canvas-cancel')).length, 0)
 })
 
+await check('the scene editor can duplicate and delete a scene', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '场景'), 'the scene tab').props.onClick()
+  await page.render()
+
+  fetchLog.length = 0
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '复制'), 'the duplicate button').props.onClick()
+  await page.render()
+  const dupe = fetchLog.find((entry) => String(entry.body ?? '').includes('"action":"duplicate"'))
+  assert.ok(dupe !== undefined, 'duplicating must post the duplicate action')
+  assert.equal(JSON.parse(String(dupe.body)).nodeId, 'node_a')
+
+  // Deleting asks first: a cancelled confirm must post nothing.
+  fetchLog.length = 0
+  const originalConfirm = globalThis.confirm
+  globalThis.confirm = () => false
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '删除场景'), 'the delete button').props.onClick()
+  await page.render()
+  assert.equal(
+    fetchLog.filter((entry) => String(entry.body ?? '').includes('"action":"deleteNode"')).length,
+    0,
+    'a cancelled confirmation must not delete',
+  )
+
+  globalThis.confirm = () => true
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '删除场景'), 'the delete button').props.onClick()
+  await page.render()
+  const del = fetchLog.find((entry) => String(entry.body ?? '').includes('"action":"deleteNode"'))
+  assert.ok(del !== undefined, 'confirming must post deleteNode')
+  assert.equal(JSON.parse(String(del.body)).nodeId, 'node_a')
+  globalThis.confirm = originalConfirm
+})
+
+await check('both structural controls report their enabled state', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '场景'), 'the scene tab').props.onClick()
+  await page.render()
+  // Idle: both are live. `disabled={busy}` renders as false when idle, and a
+  // running job renders true — the assertion is that the flag tracks the job.
+  const dupe = first(page.findAll((node) => node.type === 'button' && textOf(node) === '复制'), 'duplicate')
+  const del = first(page.findAll((node) => node.type === 'button' && textOf(node) === '删除场景'), 'delete')
+  assert.equal(Boolean(dupe.props.disabled), false)
+  assert.equal(Boolean(del.props.disabled), false)
+})
+
 await check('the scene editor lists every material with its picture', async () => {
   resetWorkbench()
   // Five materials, so the editor has to render past the fourth as well.

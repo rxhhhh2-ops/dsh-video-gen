@@ -135,6 +135,7 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
       wbRename: { en: 'Rename', zh: '重命名' },
       wbDuplicate: { en: 'Duplicate', zh: '复制' },
       wbDeleteScene: { en: 'Delete scene', zh: '删除场景' },
+      wbDeleteSceneAsk: { en: 'Delete this scene? Its neighbours are reconnected and everything downstream is marked stale.', zh: '确定删除这个场景？它的上下游会重新连起来，下游会标记为失效。' },
       wbDeleteSceneConfirm: { en: 'Deleting a middle scene reconnects its neighbours and marks everything downstream stale.', zh: '删除中间的场景会自动重连前后，并把下游全部标记为已失效。' },
       wbDuration: { en: 'Duration', zh: '生成时长' },
       wbSeconds: { en: 's', zh: ' 秒' },
@@ -1576,7 +1577,7 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
       const {
         workflow, node, normalized, t, lang, busy,
         onRename, onDuration, onSegments, onScenePrompt, onAssetSave, onAssetRemove,
-        onParams, onRegenerate, onSelect,
+        onParams, onRegenerate, onSelect, onDuplicate, onDelete,
       } = props
       const [draftName, setDraftName] = useState(node?.title ?? '')
       const [uploading, setUploading] = useState(false)
@@ -1788,6 +1789,24 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
           }, t('wbRegenerate')),
           h('button', { type: 'button', className: 'dsh-vg-button dsh-vg-ghost', onClick: onSelect }, t('wbTabCanvas')),
         ),
+
+        // Structural edits live at the bottom, away from the fields that are
+        // touched constantly. Both are refused while a generation runs.
+        h('div', { className: 'dsh-vg-row-actions dsh-vg-destructive' },
+          h('button', {
+            type: 'button',
+            className: 'dsh-vg-button dsh-vg-small',
+            disabled: busy,
+            onClick: onDuplicate,
+          }, t('wbDuplicate')),
+          h('button', {
+            type: 'button',
+            className: 'dsh-vg-button dsh-vg-small is-danger',
+            disabled: busy,
+            onClick: onDelete,
+          }, t('wbDeleteScene')),
+        ),
+        h('div', { className: 'dsh-vg-hint' }, t('wbDeleteSceneConfirm')),
       )
     }
 
@@ -2208,6 +2227,19 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
                   onParams: (params) => action({ action: 'setParams', nodeId: selectedId, params }),
                   onRegenerate: () => startJob({ action: 'regenerate', nodeId: selectedId }),
                   onSelect: () => setTab('canvas'),
+                  onDuplicate: async () => {
+                    const body = await action({ action: 'duplicate', nodeId: selectedId })
+                    if (body?.nodeId !== undefined) setSelectedId(body.nodeId)
+                  },
+                  onDelete: async () => {
+                    if (!globalThis.confirm?.(t('wbDeleteSceneAsk'))) return
+                    const body = await action({ action: 'deleteNode', nodeId: selectedId })
+                    // The node is gone, so selection has to move or the inspector
+                    // would keep rendering a scene that no longer exists.
+                    const remaining = body?.workflow?.nodes ?? []
+                    setSelectedId(remaining[0]?.id ?? '')
+                    if (remaining.length === 0) setTab('canvas')
+                  },
                 })
                 : h(OutputTab, { workflow, t, busy, exportInfo, onExport: runExport }),
 
@@ -2530,6 +2562,9 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
 .dsh-vg-dialog-title { font-size: 14px; font-weight: 600; }
 .dsh-vg-dialog-body { margin: 0; font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-secondary, inherit); }
 .dsh-vg-chip-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.dsh-vg-destructive { padding-top: 8px; border-top: 1px dashed var(--dsw-alias-border-l1, rgba(127,127,127,.24)); }
+.dsh-vg-button.is-danger { color: var(--dsw-alias-state-error-primary, #c0392b); border-color: rgba(192,57,43,.4); }
+.dsh-vg-button.is-danger:hover:not(:disabled) { background: rgba(192,57,43,.08); }
 `
 
     return {
