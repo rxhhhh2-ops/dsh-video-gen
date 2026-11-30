@@ -1506,6 +1506,39 @@ await check('the canvas offers a cancel while a link is pending', async () => {
   assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-canvas-cancel')).length, 0)
 })
 
+await check('the scene editor lists every material with its picture', async () => {
+  resetWorkbench()
+  // Five materials, so the editor has to render past the fourth as well.
+  workbenchDoc.nodes[0].assets = [
+    ...workbenchDoc.nodes[0].assets,
+    { id: 'asset_3', kind: 'character', name: '女仆', attachmentId: 'sha256:c1', mediaType: 'image/png', bytes: 9 },
+    { id: 'asset_4', kind: 'prop', name: '茶杯', attachmentId: 'sha256:p1', mediaType: 'image/png', bytes: 9 },
+    { id: 'asset_5', kind: 'prop', name: '鲸鱼尾巴', attachmentId: 'sha256:p2', mediaType: 'image/png', bytes: 9 },
+    { id: 'asset_6', kind: 'character', name: '路人', attachmentId: 'sha256:c2', mediaType: 'image/png', bytes: 9 },
+  ]
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '场景'), 'the scene tab').props.onClick()
+  await page.render()
+  first(page.findAll((node) => hasClass(node, 'dsh-vg-scene-pill')), 'the first scene').props.onClick()
+  await page.render()
+
+  const rows = page.findAll((node) => hasClass(node, 'dsh-vg-asset-row'))
+  assert.equal(rows.length, 5, 'every material gets a row')
+  const thumbs = page.findAll((node) => node.type === 'img' && hasClass(node, 'dsh-vg-asset-thumb'))
+  assert.equal(thumbs.length, 5, 'every row carries a thumbnail')
+  const names = page.findAll((node) => hasClass(node, 'dsh-vg-asset-name')).map(textOf)
+  for (const wanted of ['@森林背景', '@女仆', '@茶杯', '@鲸鱼尾巴', '@路人']) {
+    assert.ok(names.includes(wanted), `${wanted} must be listed in the editor`)
+  }
+  // The thumbnail uses the same route the canvas tile uses.
+  const src = String(thumbs[0].props.src ?? '')
+  assert.match(src, /^\/plugins\/dsh-video-gen\/workbench-image\?/)
+  assert.match(src, /nodeId=node_a/)
+  // Each row keeps its own delete control.
+  assert.equal(page.findAll((node) => node.type === 'button' && textOf(node) === '删除').length >= 5, true)
+})
+
 const failed = results.filter((entry) => !entry.ok)
 clearAllIntervals()
 for (const entry of results) console.log(`${entry.ok ? 'PASS' : 'FAIL'}  ${entry.name}${entry.ok ? '' : `\n        ${entry.error}`}`)

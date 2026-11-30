@@ -1631,6 +1631,15 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
             ? h('div', { className: 'dsh-vg-banner is-warn' }, t('wbAssetRequired'))
             : null,
           assets.map((asset) => h('div', { className: 'dsh-vg-asset-row', key: asset.id },
+            // The same thumbnail the canvas tile shows: an editor row that only
+            // names a material leaves the user guessing which picture it is.
+            h('img', {
+              className: `dsh-vg-asset-thumb is-${asset.kind}`,
+              alt: asset.name,
+              loading: 'lazy',
+              draggable: false,
+              src: imageUrlOf(workflow.id, node.id, asset),
+            }),
             h('span', { className: `dsh-vg-asset-dot is-${asset.kind}` }),
             h('span', { className: 'dsh-vg-asset-name' }, `@${asset.name}`),
             h('span', { className: 'dsh-vg-hint' }, t(`wbKind${asset.kind.slice(0, 1).toUpperCase()}${asset.kind.slice(1)}`)),
@@ -2402,6 +2411,11 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
 .dsh-vg-title-input { font-size: 14px; font-weight: 600; }
 .dsh-vg-inspector-section { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.2)); }
 .dsh-vg-asset-row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+/* The editor row carries the picture too, so a name is never the only identity. */
+.dsh-vg-asset-thumb { width: 40px; height: 40px; object-fit: cover; border-radius: 8px; flex: none; background: var(--dsw-alias-bg-layer-2, rgba(127,127,127,.14)); border: 1.5px solid transparent; box-sizing: border-box; }
+.dsh-vg-asset-thumb.is-background { border-color: rgba(76,120,255,.55); }
+.dsh-vg-asset-thumb.is-character { border-color: rgba(47,163,107,.55); }
+.dsh-vg-asset-thumb.is-prop { border-color: rgba(178,106,0,.55); }
 .dsh-vg-asset-dot { width: 8px; height: 8px; border-radius: 2px; flex: none; background: var(--dsw-alias-label-secondary, #8b93a3); }
 .dsh-vg-asset-dot.is-background { background: #4c78ff; }
 .dsh-vg-asset-dot.is-character { background: #2fa36b; }
