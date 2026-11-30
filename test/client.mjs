@@ -1389,6 +1389,57 @@ await check('each material renders as a thumbnail fed by the image route', async
   assert.equal(forest.props.draggable, false, 'a thumbnail must not start a drag')
 })
 
+await check('every material is shown, not just the first four', async () => {
+  resetWorkbench()
+  // Six materials on one scene: the strip must carry all of them.
+  const extra = [
+    { id: 'asset_3', kind: 'character', name: '角色甲', attachmentId: 'sha256:c1', mediaType: 'image/png', bytes: 9 },
+    { id: 'asset_4', kind: 'character', name: '角色乙', attachmentId: 'sha256:c2', mediaType: 'image/png', bytes: 9 },
+    { id: 'asset_5', kind: 'prop', name: '茶杯', attachmentId: 'sha256:p1', mediaType: 'image/png', bytes: 9 },
+    { id: 'asset_6', kind: 'prop', name: '鲸鱼尾巴', attachmentId: 'sha256:p2', mediaType: 'image/png', bytes: 9 },
+  ]
+  workbenchDoc.nodes[0].assets = [...workbenchDoc.nodes[0].assets, ...extra]
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  const thumbs = page.findAll((node) => node.type === 'img' && hasClass(node, 'dsh-vg-node-thumb'))
+  // 5 on scene one (1 + 4 extra) plus 1 on scene two.
+  assert.equal(thumbs.length, 6, 'no material is hidden behind a counter')
+  const names = page.findAll((node) => hasClass(node, 'dsh-vg-node-asset-name')).map(textOf)
+  for (const wanted of ['@森林背景', '@角色甲', '@角色乙', '@茶杯', '@鲸鱼尾巴']) {
+    assert.ok(names.includes(wanted), `${wanted} must be listed`)
+  }
+  // The strip scrolls instead of wrapping, so the block height stays fixed.
+  assert.match(page.html(), /dsh-vg-node-assets/)
+})
+
+await check('the strip ends with an add tile that opens the material menu', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  const addTiles = page.findAll((node) => hasClass(node, 'dsh-vg-node-asset') && hasClass(node, 'is-add'))
+  assert.equal(addTiles.length, 2, 'one per scene')
+  addTiles[0].props.onClick({ stopPropagation() {} })
+  await page.render()
+  assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-node-menu-item')).length, 3)
+})
+
+await check('scrolling inside the strip does not drag the node', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  const strip = first(page.findAll((node) => hasClass(node, 'dsh-vg-node-assets')), 'the material strip')
+  // mousedown is stopped, so the node's drag handler never sees it.
+  let stopped = false
+  strip.props.onMouseDown({ stopPropagation() { stopped = true } })
+  assert.equal(stopped, true, 'the strip must not let a press start a node drag')
+  // A wheel over the strip scrolls it sideways instead of moving the canvas.
+  const element = { scrollLeft: 0 }
+  let wheelStopped = false
+  strip.props.onWheel({ deltaY: 40, currentTarget: element, stopPropagation() { wheelStopped = true } })
+  assert.equal(wheelStopped, true)
+  assert.equal(element.scrollLeft, 40, 'a vertical wheel drives the horizontal strip')
+})
+
 await check('a material with no image yet still shows its @handle', async () => {
   resetWorkbench()
   // Strip one asset's attachment: the block must not collapse to an empty slot.

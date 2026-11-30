@@ -161,6 +161,7 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
       wbLinkingHint: { en: 'Pick the next scene', zh: '点另一个场景完成连线' },
       wbCancelLink: { en: 'Cancel', zh: '取消连线' },
       wbAddAsset: { en: 'Add material', zh: '添加素材' },
+      wbAddShort: { en: 'Add', zh: '添加' },
       wbNoAsset: { en: 'no material yet', zh: '还没有素材' },
       wbPickFile: { en: 'Choose an image', zh: '选一张图片' },
       wbAssetAdded: { en: 'Material added', zh: '素材已添加' },
@@ -1122,7 +1123,7 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
      * buttons rather than making them open a side panel first.
      */
     const NODE_WIDTH = 224
-    const NODE_HEIGHT = 148
+    const NODE_HEIGHT = 190
 
     /** The status label of one scene. */
     function statusText(t, status) {
@@ -1271,33 +1272,59 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
         inbound ? h('span', { className: 'dsh-vg-node-join', title: t('wbFromTail') }, '⇄') : null,
       ),
 
-      // The material strip: a real thumbnail per material, with its @handle under
-      // it. `+` on a tile opens the material menu for that kind.
-      h('div', { className: `dsh-vg-node-assets${assets.length === 0 ? ' is-empty' : ''}` },
-        assets.slice(0, 4).map((asset) => h('button', {
-          key: asset.id,
-          type: 'button',
-          className: `dsh-vg-node-asset is-${asset.kind}`,
-          title: `${t(`wbKind${asset.kind.slice(0, 1).toUpperCase()}${asset.kind.slice(1)}`)}：${asset.name}`,
-          onClick: (event) => {
-            event.stopPropagation()
-            onSelect(node.id)
-            onPickAsset(node.id)
-          },
+      // The material strip: one real thumbnail per material, with its @handle
+      // under it. The strip scrolls sideways rather than hiding materials behind
+      // a counter, because a scene can legitimately carry a background plus
+      // several characters and props and the user needs to see all of them.
+      h('div', {
+        className: `dsh-vg-node-assets${assets.length === 0 ? ' is-empty' : ''}`,
+        // A wheel or drag inside the strip is not a node drag.
+        onMouseDown: (event) => event.stopPropagation(),
+        onWheel: (event) => {
+          if (assets.length === 0) return
+          event.stopPropagation()
+          event.currentTarget.scrollLeft += event.deltaY
         },
-        h('img', {
-          className: 'dsh-vg-node-thumb',
-          alt: asset.name,
-          loading: 'lazy',
-          draggable: false,
-          src: imageUrlOf(workflowId, node.id, asset),
-        }),
-        h('span', { className: 'dsh-vg-node-asset-name' }, `@${asset.name}`),
-        )),
-        assets.length > 4 ? h('span', { className: 'dsh-vg-node-asset is-more' }, `+${String(assets.length - 4)}`) : null,
-        assets.length === 0
-          ? h('span', { className: 'dsh-vg-hint' }, t('wbNoAsset'))
-          : null,
+      },
+      assets.map((asset) => h('button', {
+        key: asset.id,
+        type: 'button',
+        className: `dsh-vg-node-asset is-${asset.kind}`,
+        title: `${t(`wbKind${asset.kind.slice(0, 1).toUpperCase()}${asset.kind.slice(1)}`)}：${asset.name}`,
+        onClick: (event) => {
+          event.stopPropagation()
+          onSelect(node.id)
+          onPickAsset(node.id)
+        },
+      },
+      h('img', {
+        className: 'dsh-vg-node-thumb',
+        alt: asset.name,
+        loading: 'lazy',
+        draggable: false,
+        src: imageUrlOf(workflowId, node.id, asset),
+      }),
+      h('span', { className: 'dsh-vg-node-asset-name' }, `@${asset.name}`),
+      )),
+      // The last tile is the add control, so the gesture lives where the
+      // thumbnails are instead of only in the header.
+      h('button', {
+        key: 'add-tile',
+        type: 'button',
+        className: 'dsh-vg-node-asset is-add',
+        title: t('wbAddAsset'),
+        onClick: (event) => {
+          event.stopPropagation()
+          onSelect(node.id)
+          onToggleMenu(node.id)
+        },
+      },
+      h('span', { className: 'dsh-vg-node-thumb is-add' }, '+'),
+      h('span', { className: 'dsh-vg-node-asset-name' }, t('wbAddShort')),
+      ),
+      assets.length === 0
+        ? h('span', { className: 'dsh-vg-hint dsh-vg-node-assets-hint' }, t('wbNoAsset'))
+        : null,
       ),
 
       h('div', { className: 'dsh-vg-node-prompt' },
@@ -2324,7 +2351,7 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
 .dsh-vg-edge-actions { pointer-events: none; }
 .dsh-vg-canvas-linking { position: absolute; top: 8px; right: 10px; z-index: 3; font-size: 11.5px; padding: 3px 9px; border-radius: 999px; background: var(--dsw-alias-brand-primary, #4c78ff); color: #fff; }
 .dsh-vg-link-target { position: absolute; z-index: 3; font: inherit; font-size: 11.5px; padding: 3px 9px; border-radius: 999px; border: 1px dashed var(--dsw-alias-brand-primary, #4c78ff); background: var(--dsw-alias-bg-overlay, #fff); color: inherit; cursor: pointer; }
-.dsh-vg-node { position: absolute; z-index: 1; display: flex; flex-direction: column; gap: 5px; padding: 9px 10px; box-sizing: border-box; height: 148px; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.4)); background: var(--dsw-alias-bg-overlay, #fff); cursor: grab; user-select: none; }
+.dsh-vg-node { position: absolute; z-index: 1; display: flex; flex-direction: column; gap: 5px; padding: 9px 10px; box-sizing: border-box; height: 190px; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.4)); background: var(--dsw-alias-bg-overlay, #fff); cursor: grab; user-select: none; }
 .dsh-vg-node.is-menu { z-index: 6; }
 .dsh-vg-node.is-selected { border-color: var(--dsw-alias-brand-primary, #4c78ff); box-shadow: 0 0 0 2px var(--dsw-alias-brand-primary, #4c78ff) inset; }
 .dsh-vg-node.is-offchain { opacity: .42; }
@@ -2342,13 +2369,19 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
 .dsh-vg-node-status.is-failed { color: var(--dsw-alias-state-error-primary, #c0392b); opacity: 1; }
 .dsh-vg-node-status.is-stale { color: var(--dsw-alias-state-warn-primary, #b26a00); opacity: 1; }
 .dsh-vg-node-join { margin-left: auto; opacity: .8; }
-.dsh-vg-node-prompt { font-size: 11px; line-height: 1.35; opacity: .72; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; flex: 1; min-height: 0; }
+.dsh-vg-node-prompt { font-size: 11px; line-height: 1.35; opacity: .72; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; flex: 1; min-height: 0; }
 .dsh-vg-node-prompt .is-dim { opacity: .55; font-style: italic; }
-/* The scene block's own material strip: a thumbnail per material with its @handle. */
-.dsh-vg-node-assets { display: flex; align-items: flex-start; gap: 5px; flex-wrap: nowrap; flex: none; height: 52px; overflow: hidden; }
-.dsh-vg-node-assets.is-empty { align-items: center; height: 52px; opacity: .6; }
-.dsh-vg-node-asset { display: flex; flex-direction: column; align-items: center; gap: 1px; width: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; flex: none; }
-.dsh-vg-node-thumb { width: 44px; height: 44px; object-fit: cover; border-radius: 7px; display: block; background: var(--dsw-alias-bg-layer-2, rgba(127,127,127,.14)); border: 1.5px solid transparent; }
+/* The scene block's own material strip: a thumbnail per material, scrolling sideways. */
+.dsh-vg-node-assets { display: flex; align-items: flex-start; gap: 5px; flex-wrap: nowrap; flex: none; height: 62px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; cursor: default; }
+.dsh-vg-node-assets::-webkit-scrollbar { height: 4px; }
+.dsh-vg-node-assets::-webkit-scrollbar-thumb { background: var(--dsw-alias-border-l2, rgba(127,127,127,.4)); border-radius: 2px; }
+.dsh-vg-node-assets.is-empty { align-items: center; gap: 8px; }
+.dsh-vg-node-assets-hint { white-space: nowrap; }
+.dsh-vg-node-asset { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; flex: none; }
+.dsh-vg-node-thumb { width: 44px; height: 44px; object-fit: cover; border-radius: 7px; display: block; background: var(--dsw-alias-bg-layer-2, rgba(127,127,127,.14)); border: 1.5px solid transparent; box-sizing: border-box; }
+.dsh-vg-node-thumb.is-add { display: flex; align-items: center; justify-content: center; font-size: 18px; line-height: 1; border: 1.5px dashed var(--dsw-alias-border-l2, rgba(127,127,127,.5)); background: none; color: inherit; opacity: .7; }
+.dsh-vg-node-asset.is-add:hover .dsh-vg-node-thumb.is-add { opacity: 1; border-color: var(--dsw-alias-brand-primary, #4c78ff); color: var(--dsw-alias-brand-primary, #4c78ff); }
+.dsh-vg-node-asset.is-add { width: 44px; }
 .dsh-vg-node-asset.is-background .dsh-vg-node-thumb { border-color: rgba(76,120,255,.55); }
 .dsh-vg-node-asset.is-character .dsh-vg-node-thumb { border-color: rgba(47,163,107,.55); }
 .dsh-vg-node-asset.is-prop .dsh-vg-node-thumb { border-color: rgba(178,106,0,.55); }
