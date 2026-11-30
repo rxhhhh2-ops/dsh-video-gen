@@ -28,7 +28,7 @@ process.env.DSH_HOME = home
 const model = await import('../lib/workbench.js')
 const store = await import('../lib/workbench-store.js')
 const ffmpeg = await import('../lib/ffmpeg.js')
-const { createWorkbenchRunner } = await import('../lib/workbench-runner.js')
+const { createWorkbenchRunner, isRetryable } = await import('../lib/workbench-runner.js')
 
 /** A node with one background and one character, plus a two-segment prompt. */
 function scene(workflow, { title, background = '森林背景', character = '角色甲', duration = 5, x = 0, y = 0 } = {}) {
@@ -868,6 +868,77 @@ await check('the runner pins the workspace before the first clip is written', as
   assert.equal(a.status, model.NODE_STATUS.succeeded)
   assert.equal(documents.get(workflow.id).workspaceRoot, 'D:/项目/钉根', 'the document carries the root')
   assert.equal(calls[0].pinned, 'D:/项目/钉根', 'the generator saw the pinned root, not a cwd')
+})
+
+await check('a transient failure is retried before the scene fails', async () => {
+  const workflow = model.emptyWorkflow({ name: '重试' })
+  const a = scene(workflow, { title: 'A' })
+  const documents = new Map([[workflow.id, workflow]])
+  let calls = 0
+  const runner = createWorkbenchRunner({
+    load: async (id) => documents.get(id),
+    save: async (saved) => {
+      documents.set(saved.id, saved)
+      return saved
+    },
+    generate: async () => {
+      calls += 1
+      if (calls === 1) {
+        const error = new Error('socket hang up')
+        error.code = 'ECONNRESET'
+        throw error
+      }
+      return { attachmentId: 'sha256:x', savedTo: 'videos/x.mp4', bytes: 1, status: 'completed' }
+    },
+    tail: async () => ({ ok: true, path: '/tmp/t.jpg', source: 'upstream-tail', warnings: [] }),
+    resolveAsset: async (asset) => ({ ok: true, path: '/tmp/' + asset.name + '.jpg' }),
+    config: () => ({ provider: 'stub', defaultAspectRatio: '16:9' }),
+  })
+  await runner.start({ workflowId: workflow.id })
+  await settle(runner, workflow.id)
+  assert.equal(calls, 2, 'the second attempt ran')
+  assert.equal(a.status, model.NODE_STATUS.succeeded, 'the scene ends succeeded')
+  const run = a.runs.at(-1)
+  assert.equal(run.attempts, 1, 'the failed attempt is recorded')
+  assert.ok((run.warnings ?? []).some((line) => line.includes('重试')), 'the retry is explained')
+})
+
+await check('a rejected prompt is not retried', async () => {
+  const workflow = model.emptyWorkflow({ name: '不重试' })
+  const a = scene(workflow, { title: 'A' })
+  const documents = new Map([[workflow.id, workflow]])
+  let calls = 0
+  const runner = createWorkbenchRunner({
+    load: async (id) => documents.get(id),
+    save: async (saved) => {
+      documents.set(saved.id, saved)
+      return saved
+    },
+    generate: async () => {
+      calls += 1
+      const error = new Error('duration 5 is not supported for this model')
+      error.status = 400
+      throw error
+    },
+    tail: async () => ({ ok: true, path: '/tmp/t.jpg', source: 'upstream-tail', warnings: [] }),
+    resolveAsset: async (asset) => ({ ok: true, path: '/tmp/' + asset.name + '.jpg' }),
+    config: () => ({ provider: 'stub', defaultAspectRatio: '16:9' }),
+  })
+  await runner.start({ workflowId: workflow.id })
+  await settle(runner, workflow.id)
+  assert.equal(calls, 1, 'a 400 is submitted once')
+  assert.equal(a.status, model.NODE_STATUS.failed)
+})
+
+await check('the retry policy classifies errors instead of accepting everything', () => {
+  assert.equal(isRetryable(Object.assign(new Error('x'), { code: 'ECONNRESET' })), true)
+  assert.equal(isRetryable(Object.assign(new Error('x'), { status: 429 })), true)
+  assert.equal(isRetryable(Object.assign(new Error('x'), { status: 503 })), true)
+  assert.equal(isRetryable(new Error('upstream gateway timeout')), true)
+  assert.equal(isRetryable(Object.assign(new Error('bad key'), { status: 401 })), false)
+  assert.equal(isRetryable(Object.assign(new Error('bad duration'), { status: 400 })), false)
+  assert.equal(isRetryable(new Error('prompt rejected by moderation')), false)
+  assert.equal(isRetryable(undefined), false)
 })
 
 // --- HTTP routes ------------------------------------------------------------
