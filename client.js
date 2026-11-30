@@ -139,6 +139,10 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
       wbDeleteSceneConfirm: { en: 'Deleting a middle scene reconnects its neighbours and marks everything downstream stale.', zh: '删除中间的场景会自动重连前后，并把下游全部标记为已失效。' },
       wbDuration: { en: 'Duration', zh: '生成时长' },
       wbSeconds: { en: 's', zh: ' 秒' },
+      wbDurationRounds: { en: 'The provider will use ', zh: '该提供商将取整为 ' },
+      wbTailPreview: { en: 'Join frame', zh: '衔接首帧' },
+      wbTailPreviewHint: { en: 'This is the frame the joined scene starts from.', zh: '衔接场景会从这一帧开始生成。' },
+      wbChainHead: { en: 'Start from', zh: '起始场景' },
       wbGlobal: { en: 'Global prompt', zh: '全局提示词' },
       wbGlobalHint: { en: 'Style, quality, camera language. Applies to every scene; a scene prompt wins on the same dimension.', zh: '画风、画质、镜头语言。作用于所有场景；同一维度以场景提示词为准。' },
       wbSceneGlobal: { en: 'Scene prompt prefix', zh: '本场景提示词前缀' },
@@ -1215,6 +1219,18 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
         + `&v=${encodeURIComponent(String(asset.bytes ?? 0))}`
     }
 
+/**
+ * The URL of the frame a joined scene will start from.
+ *
+ * The tail route keys on the upstream node and run, because that is what the
+ * extracted file is named after; asking with this scene's id would 404.
+ */
+function tailUrlOf(workflowId, nodeId, tail) {
+  return `${WORKBENCH_TAIL_ROUTE}?workflowId=${encodeURIComponent(String(workflowId))}`
+    + `&nodeId=${encodeURIComponent(String(tail.nodeId ?? nodeId))}`
+    + `&v=${encodeURIComponent(String(tail.runId ?? ''))}`
+}
+
     /**
      * One scene node on the canvas.
      *
@@ -1572,15 +1588,28 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
       )
     }
 
+/**
+ * The tier a requested duration will snap to, or undefined when it already
+ * sits on one (or the provider publishes no tiers at all).
+ */
+function roundsTo(seconds, tiers) {
+  if (!Array.isArray(tiers) || tiers.length === 0) return undefined
+  const wanted = Number(seconds)
+  if (!Number.isFinite(wanted)) return undefined
+  if (tiers.includes(wanted)) return undefined
+  return tiers.reduce((best, tier) => (Math.abs(tier - wanted) < Math.abs(best - wanted) ? tier : best), tiers[0])
+}
+
     /** One scene's editor: materials, timed prompt, duration, parameters. */
     function SceneEditor(props) {
       const {
-        workflow, node, normalized, t, lang, busy,
+        workflow, node, normalized, t, lang, busy, durations, tail,
         onRename, onDuration, onSegments, onScenePrompt, onAssetSave, onAssetRemove,
         onParams, onRegenerate, onSelect, onDuplicate, onDelete,
       } = props
       const [draftName, setDraftName] = useState(node?.title ?? '')
       const [uploading, setUploading] = useState(false)
+      const [tailOpen, setTailOpen] = useState(false)
       const fileInput = useRef(undefined)
 
       useEffect(() => {
@@ -1620,23 +1649,64 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
           ? h('div', { className: 'dsh-vg-banner is-warn' }, `${t('wbStaleReason')}${node.staleReason}`)
           : null,
         inbound !== undefined
-          ? h('div', { className: `dsh-vg-chip-row` },
+          ? h('div', { className: 'dsh-vg-chip-row' },
             h('span', { className: `dsh-vg-chip${aligned ? ' is-brand' : ''}` },
               aligned ? t('wbFromTail') : t('wbFromAsset')),
+            // The frame this scene will actually start from. Without it the
+            // only way to check a join was to spend a generation.
+            aligned && tail !== null && tail !== undefined
+              ? h('button', {
+                type: 'button',
+                className: 'dsh-vg-tail-preview',
+                title: t('wbTailPreview'),
+                onClick: () => setTailOpen(true),
+              },
+                h('img', {
+                  className: 'dsh-vg-tail-thumb',
+                  alt: t('wbTailPreview'),
+                  loading: 'lazy',
+                  draggable: false,
+                  src: tailUrlOf(workflow.id, node.id, tail),
+                }),
+              )
+              : null,
+          )
+          : null,
+        tailOpen && tail !== null && tail !== undefined
+          ? h('div', { className: 'dsh-vg-dialog-backdrop', onClick: () => setTailOpen(false) },
+            h('div', { className: 'dsh-vg-dialog', onClick: (event) => event.stopPropagation() },
+              h('div', { className: 'dsh-vg-dialog-title' }, t('wbTailPreview')),
+              h('img', { className: 'dsh-vg-tail-full', alt: t('wbTailPreview'), src: tailUrlOf(workflow.id, node.id, tail) }),
+              h('div', { className: 'dsh-vg-hint' }, t('wbTailPreviewHint')),
+            ),
           )
           : null,
 
         h('div', { className: 'dsh-vg-grid2' },
-          h('label', { className: 'dsh-vg-field' },
+          h('div', { className: 'dsh-vg-field' },
             h('span', { className: 'dsh-vg-label' }, `${t('wbDuration')}（${t('wbSeconds')}）`),
-            h('input', {
-              className: 'dsh-vg-input',
-              type: 'number',
-              min: 1,
-              max: 60,
-              value: String(node.durationSeconds),
-              onChange: (event) => onDuration(Math.max(1, Math.min(60, Number(event.target.value) || 1))),
-            }),
+            h('div', { className: 'dsh-vg-inline' },
+              h('input', {
+                className: 'dsh-vg-input dsh-vg-duration-input',
+                type: 'number',
+                min: 1,
+                max: 60,
+                value: String(node.durationSeconds),
+                onChange: (event) => onDuration(Math.max(1, Math.min(60, Number(event.target.value) || 1))),
+              }),
+              // The provider only accepts a few fixed lengths, so the tiers it
+              // does accept are offered as taps instead of leaving the user to
+              // discover the rounding after a paid generation.
+              (durations ?? []).map((seconds) => h('button', {
+                key: `tier-${String(seconds)}`,
+                type: 'button',
+                className: `dsh-vg-tier${Number(node.durationSeconds) === seconds ? ' is-on' : ''}`,
+                onClick: () => onDuration(seconds),
+              }, `${String(seconds)}${t('wbSeconds')}`)),
+            ),
+            roundsTo(node.durationSeconds, durations) === undefined
+              ? null
+              : h('span', { className: 'dsh-vg-warn' }, `${t('wbDurationRounds')}${String(roundsTo(node.durationSeconds, durations))}${t('wbSeconds')}`),
           ),
           h('div', { className: 'dsh-vg-field' },
             h('span', { className: 'dsh-vg-label' }, t('wbParams')),
@@ -2070,6 +2140,21 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
         }
       }, [workflow])
 
+      // Escape backs out of whatever gesture is open, in the order a user
+      // would expect: a dialog first, then a pending link, then the menu.
+      useEffect(() => {
+        const doc = globalThis.document
+        if (typeof doc?.addEventListener !== 'function') return undefined
+        const onKey = (event) => {
+          if (event.key !== 'Escape') return
+          if (mismatch !== undefined) { setMismatch(undefined); return }
+          if (assetMenu.length > 0) { setAssetMenu(''); return }
+          if (linking.length > 0) { setLinking(''); return }
+        }
+        doc.addEventListener('keydown', onKey)
+        return () => doc.removeEventListener('keydown', onKey)
+      }, [mismatch, assetMenu, linking])
+
       const nodes = workflow?.nodes ?? []
       const selected = nodes.find((node) => node.id === selectedId)
       const derivedNode = selected === undefined ? undefined : workflow?.derived?.nodes?.[selected.id]
@@ -2127,6 +2212,20 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
             }, t('wbCancel'))
             : null,
         ),
+
+        // A storyboard can hold more than one chain; without a picker
+        // "generate the whole chain" silently ran whichever came first.
+        (workflow?.derived?.chains ?? []).length > 1
+          ? h('div', { className: 'dsh-vg-row-actions' },
+            h('span', { className: 'dsh-vg-label' }, t('wbChainHead')),
+            (workflow?.derived?.chains ?? []).map((entry) => h('button', {
+              key: entry.head,
+              type: 'button',
+              className: `dsh-vg-chip${workflow?.derived?.selectedChainHead === entry.head ? ' is-brand' : ''}`,
+              onClick: () => action({ action: 'setChainHead', nodeId: entry.head }),
+            }, entry.titles.join(' → '))),
+          )
+          : null,
 
         stale.length > 0
           ? h('div', { className: 'dsh-vg-banner is-warn' },
@@ -2218,6 +2317,8 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
                   t,
                   lang,
                   busy: running,
+                  durations: workflow?.derived?.durations ?? [],
+                  tail: workflow?.derived?.tails?.[selectedId] ?? null,
                   onRename: (title) => action({ action: 'rename', nodeId: selectedId, title }),
                   onDuration: (seconds) => action({ action: 'setDuration', nodeId: selectedId, durationSeconds: seconds }),
                   onSegments: (segments) => action({ action: 'setSegments', nodeId: selectedId, segments }),
@@ -2563,6 +2664,14 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
 .dsh-vg-dialog-body { margin: 0; font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-secondary, inherit); }
 .dsh-vg-chip-row { display: flex; gap: 6px; flex-wrap: wrap; }
 .dsh-vg-destructive { padding-top: 8px; border-top: 1px dashed var(--dsw-alias-border-l1, rgba(127,127,127,.24)); }
+/* Duration tiers: the lengths the provider actually accepts. */
+.dsh-vg-tier { font: inherit; font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.32)); background: none; color: inherit; cursor: pointer; }
+.dsh-vg-tier.is-on { background: var(--dsw-alias-brand-primary, #4c78ff); border-color: transparent; color: #fff; }
+.dsh-vg-duration-input { width: 72px; }
+/* Join-frame preview: a thumbnail that opens the full frame. */
+.dsh-vg-tail-preview { padding: 0; border: 0; background: none; cursor: zoom-in; flex: none; }
+.dsh-vg-tail-thumb { width: 46px; height: 46px; object-fit: cover; border-radius: 8px; display: block; border: 1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.4)); }
+.dsh-vg-tail-full { width: 100%; max-height: 60vh; object-fit: contain; border-radius: 10px; background: #000; }
 .dsh-vg-button.is-danger { color: var(--dsw-alias-state-error-primary, #c0392b); border-color: rgba(192,57,43,.4); }
 .dsh-vg-button.is-danger:hover:not(:disabled) { background: rgba(192,57,43,.08); }
 `

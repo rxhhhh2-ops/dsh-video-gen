@@ -398,15 +398,21 @@ function resetWorkbench() {
   ]
   workbenchDoc.edges = [{ id: 'edge_1', from: 'node_a', to: 'node_b', continuation: true }]
   workbenchDoc.globalPrompt = '水彩画风，柔光'
+  fixtureChains = [{ head: 'node_a', nodes: ['node_a', 'node_b'], titles: ['开场', '转身'] }]
   workbenchDoc.export = { transition: 'fade', transitionMs: 500 }
 }
 
 /** The payload the workbench route answers with, derived the way the Host does. */
+let fixtureChains = [{ head: 'node_a', nodes: ['node_a', 'node_b'], titles: ['开场', '转身'] }]
+
 function workbenchPayload() {
   return {
     ...workbenchDoc,
     derived: {
-      chains: [{ head: 'node_a', nodes: ['node_a', 'node_b'], titles: ['开场', '转身'] }],
+      chains: fixtureChains,
+      selectedChainHead: fixtureChains[0].head,
+      durations: [4, 8, 12],
+      tails: { node_b: { nodeId: 'node_a', runId: 'run_a' } },
       busy: false,
       job: null,
       wellFormed: true,
@@ -1600,6 +1606,82 @@ await check('the canvas offers a cancel while a link is pending', async () => {
   cancel.props.onClick({ stopPropagation() {} })
   await page.render()
   assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-canvas-cancel')).length, 0)
+})
+
+await check('the duration field offers the provider tiers', async () => {
+  resetWorkbench()
+  // The stub's derived view carries the tiers the catalog publishes.
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '场景'), 'the scene tab').props.onClick()
+  await page.render()
+  const tiers = page.findAll((node) => hasClass(node, 'dsh-vg-tier'))
+  assert.equal(tiers.length, 3, '4 / 8 / 12 from the stub catalog')
+  assert.ok(tiers.some((tier) => textOf(tier) === '4 秒'))
+
+  fetchLog.length = 0
+  const eight = tiers.find((tier) => textOf(tier) === '8 秒')
+  eight.props.onClick()
+  await page.render()
+  const posted = fetchLog.find((entry) => String(entry.body ?? '').includes('"action":"setDuration"'))
+  assert.ok(posted !== undefined, 'tapping a tier must post setDuration')
+  assert.equal(JSON.parse(String(posted.body)).durationSeconds, 8)
+})
+
+await check('an off-tier duration warns about the rounding', async () => {
+  resetWorkbench()
+  workbenchDoc.nodes[0].durationSeconds = 5
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '场景'), 'the scene tab').props.onClick()
+  await page.render()
+  // 5 sits between the 4 and 8 tiers; the nearer one is 4.
+  assert.match(page.html(), /该提供商将取整为 4 秒/)
+})
+
+await check('a multi-chain storyboard offers a start picker', async () => {
+  resetWorkbench()
+  fixtureChains = [
+    { head: 'node_a', nodes: ['node_a', 'node_b'], titles: ['开场', '转身'] },
+    { head: 'node_c', nodes: ['node_c'], titles: ['独立场景'] },
+  ]
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  // A single-scene chain has no arrow, so the picker chips are identified by
+  // their text rather than by shape.
+  const chips = page.findAll((node) => hasClass(node, 'dsh-vg-chip'))
+    .filter((chip) => ['开场 → 转身', '独立场景'].includes(textOf(chip)))
+  assert.equal(chips.length, 2, 'one chip per chain')
+  assert.ok(chips.some((chip) => textOf(chip) === '开场 → 转身'))
+
+  fetchLog.length = 0
+  const second = chips.find((chip) => textOf(chip) === '独立场景')
+  second.props.onClick()
+  await page.render()
+  const posted = fetchLog.find((entry) => String(entry.body ?? '').includes('"action":"setChainHead"'))
+  assert.ok(posted !== undefined, 'picking a chain must post setChainHead')
+  // The Host reads nodeId, not chainHead.
+  assert.equal(JSON.parse(String(posted.body)).nodeId, 'node_c')
+})
+
+await check('escape backs out of the material menu before anything else', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  const listeners = []
+  const doc = globalThis.document
+  const originalAdd = doc.addEventListener
+  doc.addEventListener = (name, fn) => listeners.push({ name, fn })
+  first(page.findAll((node) => hasClass(node, 'dsh-vg-node-add')), 'the add control').props.onClick({ stopPropagation() {} })
+  await page.render()
+  assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-node-menu')).length, 1)
+
+  const onKey = listeners.filter((entry) => entry.name === 'keydown').at(-1)
+  assert.ok(onKey !== undefined, 'the page must listen for Escape')
+  onKey.fn({ key: 'Escape' })
+  await page.render()
+  assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-node-menu')).length, 0, 'the menu closed')
+  doc.addEventListener = originalAdd
 })
 
 await check('the scene editor can duplicate and delete a scene', async () => {
