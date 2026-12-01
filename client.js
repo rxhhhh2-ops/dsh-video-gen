@@ -143,6 +143,9 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
       wbTailPreview: { en: 'Join frame', zh: '衔接首帧' },
       wbTailPreviewHint: { en: 'This is the frame the joined scene starts from.', zh: '衔接场景会从这一帧开始生成。' },
       wbChainHead: { en: 'Start from', zh: '起始场景' },
+      wbZoomIn: { en: 'Zoom in', zh: '放大' },
+      wbZoomOut: { en: 'Zoom out', zh: '缩小' },
+      wbZoomReset: { en: 'Reset zoom', zh: '实际大小' },
       wbGlobal: { en: 'Global prompt', zh: '全局提示词' },
       wbGlobalHint: { en: 'Style, quality, camera language. Applies to every scene; a scene prompt wins on the same dimension.', zh: '画风、画质、镜头语言。作用于所有场景；同一维度以场景提示词为准。' },
       wbSceneGlobal: { en: 'Scene prompt prefix', zh: '本场景提示词前缀' },
@@ -1418,7 +1421,10 @@ function tailUrlOf(workflowId, nodeId, tail) {
         workflow, t, selectedId, linking, onStartLink, onCancelLink, onSelect,
         onDragMove, onDragEnd, dragPos,
         onLink, onToggleEdge, onRemoveEdge, onAddAsset, onPickAsset, assetMenu, onToggleAssetMenu,
+        zoom, onZoom,
       } = props
+      const canvasRef = useRef(undefined)
+      const pan = useRef(undefined)
       const derived = workflow?.derived ?? {}
       const drag = useRef(undefined)
 
@@ -1429,6 +1435,71 @@ function tailUrlOf(workflowId, nodeId, tail) {
         const found = (derived.chains ?? []).find((entry) => entry.nodes.includes(selectedId))
         return found?.nodes ?? []
       }, [derived.chains, selectedId])
+
+      // The scrollable extent: every scene plus a margin, so the container can
+      // scroll to a scene that sits far right or far down.
+      const world = useMemo(() => {
+        let right = 0
+        let bottom = 0
+        for (const node of nodes) {
+          right = Math.max(right, Number(node.x) + NODE_WIDTH)
+          bottom = Math.max(bottom, Number(node.y) + NODE_HEIGHT)
+        }
+        return { width: right + 280, height: bottom + 240 }
+      }, [nodes])
+
+      const applyZoom = (next, event) => {
+        const clamped = Math.min(2, Math.max(0.35, next))
+        if (Math.abs(clamped - zoom) < 0.001) return
+        const el = canvasRef.current
+        // Keep the point under the pointer where it is: without this, zooming
+        // throws the scene the user was looking at off screen.
+        if (el !== undefined && event !== undefined) {
+          const rect = el.getBoundingClientRect?.() ?? { left: 0, top: 0 }
+          const localX = event.clientX - rect.left + el.scrollLeft
+          const localY = event.clientY - rect.top + el.scrollTop
+          const ratio = clamped / zoom
+          const after = () => {
+            el.scrollLeft = localX * ratio - (event.clientX - rect.left)
+            el.scrollTop = localY * ratio - (event.clientY - rect.top)
+          }
+          if (typeof globalThis.requestAnimationFrame === 'function') globalThis.requestAnimationFrame(after)
+          else after()
+        }
+        onZoom(clamped)
+      }
+
+      const onWheel = (event) => {
+        if (!(event.ctrlKey || event.metaKey)) return
+        // Ctrl + wheel is the browser zoom gesture; the canvas claims it.
+        event.preventDefault?.()
+        applyZoom(zoom * (event.deltaY < 0 ? 1.12 : 1 / 1.12), event)
+      }
+
+      // Space, Alt, or the middle button drags the canvas. These are the three
+      // gestures that do not collide with a scene drag.
+      const startPan = (event) => {
+        const wantsPan = event.button === 1 || event.altKey === true
+        if (!wantsPan) return
+        const el = canvasRef.current
+        if (el === undefined) return
+        event.preventDefault?.()
+        pan.current = { x: event.clientX, y: event.clientY, left: el.scrollLeft, top: el.scrollTop }
+        const doc = globalThis.document
+        const move = (moveEvent) => {
+          const current = pan.current
+          if (current === undefined) return
+          el.scrollLeft = current.left - (moveEvent.clientX - current.x)
+          el.scrollTop = current.top - (moveEvent.clientY - current.y)
+        }
+        const up = () => {
+          pan.current = undefined
+          doc?.removeEventListener?.('mousemove', move)
+          doc?.removeEventListener?.('mouseup', up)
+        }
+        doc?.addEventListener?.('mousemove', move)
+        doc?.addEventListener?.('mouseup', up)
+      }
 
       // A drag updates local coordinates only. The document is written once, on
       // release: posting on every mousemove used to mean ~60 full document
@@ -1493,13 +1564,70 @@ function tailUrlOf(workflowId, nodeId, tail) {
 
       return h('div', {
         className: 'dsh-vg-canvas',
+        ref: canvasRef,
+        onWheel,
+        onMouseDown: startPan,
+        onDoubleClick: (event) => {
+          // A double click on empty space is the quickest "get me back".
+          if (event.target !== event.currentTarget) return
+          applyZoom(1, event)
+        },
         onClick: (event) => {
           // Only a click on the empty canvas cancels: a click that bubbled up
           // from a block has already been handled (or deliberately ignored).
           if (linking.length > 0 && event.target === event.currentTarget) onCancelLink()
         },
       },
+      // The zoom controls sit outside the scaled stage: they must stay
+      // clickable, and readable, at any zoom level.
+      h('div', { className: 'dsh-vg-canvas-zoom' },
+        h('button', {
+          type: 'button',
+          className: 'dsh-vg-zoom-button',
+          title: t('wbZoomOut'),
+          onClick: (event) => {
+            event.stopPropagation()
+            applyZoom(zoom / 1.2)
+          },
+        }, '−'),
+        h('button', {
+          type: 'button',
+          className: 'dsh-vg-zoom-label',
+          title: t('wbZoomReset'),
+          onClick: (event) => {
+            event.stopPropagation()
+            applyZoom(1)
+          },
+        }, `${String(Math.round(zoom * 100))}%`),
+        h('button', {
+          type: 'button',
+          className: 'dsh-vg-zoom-button',
+          title: t('wbZoomIn'),
+          onClick: (event) => {
+            event.stopPropagation()
+            applyZoom(zoom * 1.2)
+          },
+        }, '+'),
+      ),
       h('div', { className: 'dsh-vg-canvas-hint' }, t('wbCanvasHint')),
+      // The stage reserves the scaled size so the outer element scrolls; the
+      // inner element does the transform, which is what makes a scene click
+      // and a link pill stay where they look.
+      h('div', {
+        className: 'dsh-vg-canvas-stage',
+        style: {
+          width: `${String(Math.round(world.width * zoom))}px`,
+          height: `${String(Math.round(world.height * zoom))}px`,
+        },
+      },
+      h('div', {
+        className: 'dsh-vg-canvas-inner',
+        style: {
+          width: `${String(world.width)}px`,
+          height: `${String(world.height)}px`,
+          transform: `scale(${String(zoom)})`,
+        },
+      },
       h('svg', { className: 'dsh-vg-canvas-edges', xmlns: 'http://www.w3.org/2000/svg' },
         edges.map((edge) => {
           const from = byId.get(edge.from)
@@ -1570,6 +1698,8 @@ function tailUrlOf(workflowId, nodeId, tail) {
           },
         }, `→ ${node.title}`)
         : null)),
+      ),
+      ),
       )
     }
 
@@ -1956,6 +2086,8 @@ function roundsTo(seconds, tiers) {
       // nodeId -> {x, y} for a scene that is being dragged. The document is not
       // touched until the pointer is released.
       const [dragPos, setDragPos] = useState({})
+      // Canvas zoom, as a multiplier. 1 means "actual size".
+      const [zoom, setZoom] = useState(1)
       const pendingInput = useRef(undefined)
       const alive = useRef(true)
 
@@ -2301,6 +2433,8 @@ function roundsTo(seconds, tiers) {
                 },
                 assetMenu,
                 onToggleAssetMenu: (id) => setAssetMenu((current) => (current === id ? '' : id)),
+                zoom,
+                onZoom: setZoom,
                 onLink: async (from, to) => {
                   setLinking('')
                   const result = await action({ action: 'addEdge', from, to })
@@ -2562,6 +2696,14 @@ function roundsTo(seconds, tiers) {
 .dsh-vg-tab { font: inherit; font-size: 12.5px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.3)); background: none; color: inherit; cursor: pointer; }
 .dsh-vg-tab.is-on { background: var(--dsw-alias-brand-primary, #4c78ff); border-color: transparent; color: #fff; }
 .dsh-vg-canvas { position: relative; flex: 1; min-height: 300px; border-radius: 14px; border: 1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.24)); background: var(--dsw-alias-bg-layer-1, rgba(127,127,127,.04)); overflow: auto; }
+/* Outer stage reserves the scaled size so scrollbars match what is on screen. */
+.dsh-vg-canvas-stage { position: relative; }
+/* Inner element carries the transform, so children keep their own coordinates. */
+.dsh-vg-canvas-inner { position: relative; transform-origin: 0 0; }
+.dsh-vg-canvas-zoom { position: sticky; top: 6px; left: 8px; z-index: 9; display: inline-flex; align-items: center; gap: 2px; margin: 6px; padding: 2px; border-radius: 999px; border: 1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.28)); background: var(--dsw-alias-bg-overlay, #fff); float: left; }
+.dsh-vg-zoom-button { font: inherit; font-size: 13px; line-height: 1; min-width: 24px; height: 24px; padding: 0 6px; border: 0; border-radius: 999px; background: none; color: inherit; cursor: pointer; }
+.dsh-vg-zoom-button:hover { background: var(--dsw-alias-bg-layer-2, rgba(127,127,127,.12)); }
+.dsh-vg-zoom-label { font: inherit; font-size: 11px; font-variant-numeric: tabular-nums; min-width: 44px; height: 24px; padding: 0 4px; border: 0; border-radius: 999px; background: none; color: inherit; cursor: pointer; }
 .dsh-vg-canvas-hint { position: sticky; top: 6px; left: 8px; z-index: 2; display: inline-block; margin: 6px; padding: 2px 8px; border-radius: 6px; font-size: 11px; color: var(--dsw-alias-label-secondary, inherit); opacity: .65; background: var(--dsw-alias-bg-base, transparent); }
 .dsh-vg-canvas-edges { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--dsw-alias-brand-primary, #4c78ff); pointer-events: none; overflow: visible; }
 .dsh-vg-canvas-edges .dsh-vg-edge:not(.is-joined) { color: var(--dsw-alias-label-secondary, #8b93a3); }

@@ -115,7 +115,18 @@ function normalize(node) {
   }
   const inner = normalize(node.props?.children)
   const children = inner === null ? [] : inner.fragment === true ? inner.children : [inner]
-  return { type: node.type, props: node.props ?? {}, children }
+  const props = node.props ?? {}
+  // A ref on a host element points at a stand-in node: measuring and scrolling
+  // are the two things a canvas does, and both are observable on this object.
+  const ref = props.ref
+  if (ref !== null && typeof ref === 'object' && 'current' in ref && (ref.current === null || ref.current === undefined)) {
+    ref.current = {
+      scrollLeft: 0,
+      scrollTop: 0,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    }
+  }
+  return { type: node.type, props, children }
 }
 
 function escapeHtml(text) {
@@ -1606,6 +1617,89 @@ await check('the canvas offers a cancel while a link is pending', async () => {
   cancel.props.onClick({ stopPropagation() {} })
   await page.render()
   assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-canvas-cancel')).length, 0)
+})
+
+await check('the canvas offers zoom controls that scale the stage', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+
+  const label = first(page.findAll((node) => hasClass(node, 'dsh-vg-zoom-label')), 'the zoom readout')
+  assert.equal(textOf(label), '100%')
+  assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-canvas-stage')).length, 1, 'the scaled stage exists')
+  assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-canvas-inner')).length, 1)
+
+  const zoomIn = first(page.findAll((node) => hasClass(node, 'dsh-vg-zoom-button') && textOf(node) === '+'), 'the zoom-in button')
+  zoomIn.props.onClick({ stopPropagation() {} })
+  await page.render()
+  const after = first(page.findAll((node) => hasClass(node, 'dsh-vg-zoom-label')), 'the zoom readout')
+  assert.equal(textOf(after), '120%')
+  // The stage grew and the inner element carries the transform.
+  const stage = first(page.findAll((node) => hasClass(node, 'dsh-vg-canvas-stage')), 'the stage')
+  const inner = first(page.findAll((node) => hasClass(node, 'dsh-vg-canvas-inner')), 'the inner')
+  assert.match(String(inner.props.style?.transform ?? ''), /scale\(1\.2\)/)
+  assert.ok(Number(String(stage.props.style?.width ?? '0px').replace('px', '')) > 0)
+
+  // Tapping the readout returns to actual size.
+  after.props.onClick({ stopPropagation() {} })
+  await page.render()
+  const reset = first(page.findAll((node) => hasClass(node, 'dsh-vg-zoom-label')), 'the zoom readout')
+  assert.equal(textOf(reset), '100%')
+})
+
+await check('ctrl and wheel zooms the canvas without scrolling the page', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  const canvas = first(page.findAll((node) => hasClass(node, 'dsh-vg-canvas')), 'the canvas')
+  let prevented = false
+  canvas.props.onWheel({
+    ctrlKey: true,
+    deltaY: -100,
+    clientX: 10,
+    clientY: 10,
+    preventDefault() { prevented = true },
+  })
+  await page.render()
+  assert.equal(prevented, true, 'the browser zoom gesture is claimed')
+  assert.equal(textOf(first(page.findAll((node) => hasClass(node, 'dsh-vg-zoom-label')), 'readout')), '112%')
+
+  // A plain wheel is not the zoom gesture and must be left to scrolling.
+  const before = textOf(first(page.findAll((node) => hasClass(node, 'dsh-vg-zoom-label')), 'readout'))
+  canvas.props.onWheel({ ctrlKey: false, deltaY: -100, clientX: 10, clientY: 10, preventDefault() {} })
+  await page.render()
+  assert.equal(textOf(first(page.findAll((node) => hasClass(node, 'dsh-vg-zoom-label')), 'readout')), before)
+})
+
+await check('alt-dragging the canvas pans it', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  const canvas = first(page.findAll((node) => hasClass(node, 'dsh-vg-canvas')), 'the canvas')
+
+  const listeners = []
+  const doc = globalThis.document
+  const originalAdd = doc.addEventListener
+  doc.addEventListener = (name, fn) => listeners.push({ name, fn })
+
+  // The harness fills the ref with a stand-in scroll box.
+  const canvasNode = page.find((node) => hasClass(node, 'dsh-vg-canvas'))
+  assert.ok(canvasNode !== null)
+  const box = canvasNode.props.ref.current
+  assert.ok(box !== undefined, 'the canvas must hold a ref to its own element')
+  box.scrollLeft = 100
+  box.scrollTop = 50
+
+  canvas.props.onMouseDown({ button: 0, altKey: true, clientX: 10, clientY: 10, preventDefault() {} })
+  await page.render()
+  const move = listeners.filter((entry) => entry.name === 'mousemove').at(-1)
+  const up = listeners.filter((entry) => entry.name === 'mouseup').at(-1)
+  assert.ok(move !== undefined, 'panning must listen for mousemove')
+  move.fn({ clientX: 40, clientY: 20 })
+  assert.equal(box.scrollLeft, 70, 'dragging right scrolls the canvas left')
+  assert.equal(box.scrollTop, 40)
+  up.fn({})
+  doc.addEventListener = originalAdd
 })
 
 await check('the duration field offers the provider tiers', async () => {
