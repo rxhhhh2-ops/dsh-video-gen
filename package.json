@@ -88,11 +88,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/<你的用户名>/dsh-video-gen.git"
+    "url": "git+https://github.com/rxhhhh2-ops/dsh-video-gen.git"
   },
   "bugs": {
-    "url": "https://github.com/<你的用户名>/dsh-video-gen/issues"
+    "url": "https://github.com/rxhhhh2-ops/dsh-video-gen/issues"
   },
-  "homepage": "https://github.com/<你的用户名>/dsh-video-gen#readme",
+  "homepage": "https://github.com/rxhhhh2-ops/dsh-video-gen#readme",
   "license": "MIT"
 }

@@ -30,7 +30,7 @@ The bundle is a normal DSH plugin package. Either install the directory:
 Or install from a Git checkout:
 
 ```
-Plugins → Add plugin → https://github.com/<you>/dsh-video-gen
+Plugins → Add plugin → https://github.com/rxhhhh2-ops/dsh-video-gen
 ```
 
 Nothing is built and no dependency is installed: the Host half is plain ESM and the Client half is a browser artifact registered with the page's module loader.
