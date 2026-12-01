@@ -566,7 +566,17 @@ globalThis.fetch = async (url, options = {}) => {
       if (posted.action === 'renderScript') {
       return jsonResponse({
         ok: true,
-        text: '《示例剧情》\n分镜脚本 · 共 2 场 · 约 12 秒\n',
+        text: [
+          '《示例剧情》',
+          '分镜脚本 · 共 2 场 · 约 12 秒',
+          '',
+          '第 1 场　开场　4 秒',
+          '出场：森林背景（背景）',
+          '',
+          '  0–2s　@森林背景 晨雾散去',
+          '',
+          '※ 成片：videos/a.mp4',
+        ].join('\n'),
         fileName: '示例剧情.txt',
         bytes: 42,
       })
@@ -1372,57 +1382,69 @@ await check('the output tab lists the chain clips and composes a video', async (
 })
 
 resetWorkbench()
-await check('the output tab offers a script and shows it in a dialog', async () => {
+await check('the script tab renders the screenplay inline', async () => {
   resetWorkbench()
   const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
   await page.render()
-  first(page.findAll((node) => node.type === 'button' && textOf(node) === '成片'), 'the output tab').props.onClick()
-  await page.render()
 
-  const scriptButton = first(
-    page.findAll((node) => node.type === 'button' && textOf(node) === '导出脚本'),
-    'the script button',
-  )
+  // A fourth tab exists, and opening it asks the Host for the text.
+  const scriptTab = first(page.findAll((node) => node.type === 'button' && textOf(node) === '脚本'), 'the script tab')
   fetchLog.length = 0
-  scriptButton.props.onClick()
+  scriptTab.props.onClick()
   await page.render()
 
   const posted = fetchLog.find((entry) => String(entry.body ?? '').includes('"action":"renderScript"'))
-  assert.ok(posted !== undefined, 'asking for the script posts renderScript')
+  assert.ok(posted !== undefined, 'opening the tab renders the script')
 
-  // The dialog shows the returned text in a read-only box with both exits.
-  const box = first(page.findAll((node) => node.type === 'textarea' && hasClass(node, 'dsh-vg-script')), 'the script box')
-  assert.equal(box.props.readOnly, true, 'the script is meant to be copied, not edited')
-  // A textarea carries its content in `value`, not in children.
-  assert.match(String(box.props.value ?? ''), /分镜脚本/)
-  assert.match(page.html(), /存成 \.txt/)
-  assert.equal(
-    page.findAll((node) => node.type === 'button' && textOf(node) === '复制').length,
-    1,
+  // The text is on screen as lines, not hidden behind a dialog.
+  const view = first(page.findAll((node) => hasClass(node, 'dsh-vg-script-view')), 'the inline script view')
+  const lines = page.findAll((node) => hasClass(node, 'dsh-vg-script-line'))
+  assert.ok(lines.length > 0, 'the script is rendered line by line')
+  assert.match(page.html(), /分镜脚本/)
+  // Headings and timings are marked so the page can style them.
+  assert.ok(page.findAll((node) => hasClass(node, 'dsh-vg-script-line') && hasClass(node, 'is-heading')).length > 0)
+  assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-dialog')).length, 0, 'no dialog is involved')
+
+  // Copy and save are still offered, from the tab.
+  assert.ok(page.findAll((node) => node.type === 'button' && textOf(node) === '复制').length >= 1)
+  assert.ok(page.findAll((node) => node.type === 'button' && textOf(node) === '存成 .txt').length >= 1)
+  assert.ok(view !== undefined)
+})
+
+await check('the script tab re-renders when the storyboard changes', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '脚本'), 'the script tab').props.onClick()
+  await page.render()
+
+  // An edit moves updatedAt on the next read; the tab must follow it.
+  workbenchDoc.updatedAt = '2026-12-01T00:00:00.000Z'
+  fetchLog.length = 0
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '场景'), 'the scene tab').props.onClick()
+  await page.render()
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '脚本'), 'the script tab').props.onClick()
+  await page.render()
+  assert.ok(
+    fetchLog.some((entry) => String(entry.body ?? '').includes('"action":"renderScript"')),
+    'returning to the tab renders it again',
   )
 })
 
-await check('escape closes the script dialog first', async () => {
+await check('the output tab sends the reader to the script tab', async () => {
   resetWorkbench()
   const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
   await page.render()
   first(page.findAll((node) => node.type === 'button' && textOf(node) === '成片'), 'the output tab').props.onClick()
   await page.render()
 
-  const listeners = []
-  const doc = globalThis.document
-  const originalAdd = doc.addEventListener
-  doc.addEventListener = (name, fn) => listeners.push({ name, fn })
-
-  first(page.findAll((node) => node.type === 'button' && textOf(node) === '导出脚本'), 'the script button').props.onClick()
+  const scriptButton = first(page.findAll((node) => node.type === 'button' && textOf(node) === '导出脚本'), 'the script button')
+  fetchLog.length = 0
+  scriptButton.props.onClick()
   await page.render()
-  assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-script')).length, 1)
-
-  const onKey = listeners.filter((entry) => entry.name === 'keydown').at(-1)
-  onKey.fn({ key: 'Escape' })
-  await page.render()
-  assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-script')).length, 0, 'the dialog closed')
-  doc.addEventListener = originalAdd
+  // It switches tabs rather than opening a modal.
+  assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-script-view')).length, 1)
+  assert.ok(fetchLog.some((entry) => String(entry.body ?? '').includes('"action":"renderScript"')))
 })
 
 await check('a finished export shows its file on the output tab', async () => {

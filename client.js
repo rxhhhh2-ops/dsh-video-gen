@@ -229,6 +229,9 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
       wbTabCanvas: { en: 'Canvas', zh: '画布' },
       wbTabScene: { en: 'Scene', zh: '场景' },
       wbTabOutput: { en: 'Output', zh: '成片' },
+      wbTabScript: { en: 'Script', zh: '脚本' },
+      wbScriptPreviewing: { en: 'Rendering the script…', zh: '正在生成脚本…' },
+      wbScriptChainHint: { en: 'Only the selected chain is in this script. Pick another start scene to render a different one.', zh: '这份脚本只包含当前选中的那条链，切换起始场景可以导出另外几条。' },
       wbNoPrompt: { en: 'this scene has no prompt yet', zh: '这个场景还没有提示词' },
       wbBlocked: { en: 'Generation is blocked by:', zh: '生成被这些原因挡住：' },
       wbJobDone: { en: 'finished', zh: '已完成' },
@@ -1439,6 +1442,7 @@ function tailUrlOf(workflowId, nodeId, tail) {
       const derived = workflow?.derived ?? {}
       const drag = useRef(undefined)
 
+
       const nodes = workflow?.nodes ?? []
       const edges = workflow?.edges ?? []
       const byId = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes])
@@ -2021,6 +2025,69 @@ function roundsTo(seconds, tiers) {
       )
     }
 
+    /**
+     * The script tab: the storyboard as a screenplay, rendered in place.
+     *
+     * Rendered from the Host so the text matches exactly what the download
+     * produces; re-fetched whenever the document changes, because a script that
+     * lags its storyboard is worse than no script.
+     */
+    function ScriptTab(props) {
+      const { workflow, t, script, loading, onRefresh, onCopy, onSave, copied } = props
+      const text = String(script?.text ?? '')
+      const lines = text.length === 0 ? [] : text.split('\n')
+
+      return h('div', { className: 'dsh-vg-inspector' },
+        h('div', { className: 'dsh-vg-row-actions' },
+          h('span', { className: 'dsh-vg-section-title' }, t('wbScriptTitle')),
+          h('button', {
+            type: 'button',
+            className: 'dsh-vg-button dsh-vg-small',
+            onClick: onRefresh,
+          }, t('refresh')),
+          h('button', {
+            type: 'button',
+            className: 'dsh-vg-button dsh-vg-small is-primary',
+            disabled: text.length === 0,
+            onClick: onCopy,
+          }, copied ? t('wbScriptCopied') : t('wbScriptCopy')),
+          h('button', {
+            type: 'button',
+            className: 'dsh-vg-button dsh-vg-small',
+            disabled: text.length === 0,
+            onClick: onSave,
+          }, t('wbScriptDownload')),
+        ),
+        h('div', { className: 'dsh-vg-hint' }, t('wbScriptHint')),
+        script?.error !== undefined
+          ? h('div', { className: 'dsh-vg-banner is-error' }, String(script.error))
+          : loading
+            ? h('div', { className: 'dsh-vg-pending' }, t('wbScriptPreviewing'))
+            : h('div', { className: 'dsh-vg-script-view' },
+              lines.map((line, index) => h('div', {
+                // A script is read line by line, so each line is its own row:
+                // headings get weight, timings get a monospace tabular face.
+                key: `line-${String(index)}`,
+                className: `dsh-vg-script-line${isScriptHeading(line) ? ' is-heading' : ''}${isTimedLine(line) ? ' is-timed' : ''}${line.trim().length === 0 ? ' is-blank' : ''}`,
+              }, line.length === 0 ? '\u00a0' : line)),
+            ),
+        workflow?.derived?.chains?.length > 1
+          ? h('div', { className: 'dsh-vg-hint' }, t('wbScriptChainHint'))
+          : null,
+      )
+    }
+
+    /** A line that opens a block: the title, a scene header, or a section. */
+    function isScriptHeading(line) {
+      const text = line.trim()
+      return text.startsWith('《') || text.startsWith('第 ') || text.startsWith('【')
+    }
+
+    /** A timeline row: two spaces, a range, then the action. */
+    function isTimedLine(line) {
+      return /^\s{2}\d/.test(line)
+    }
+
     /** The output tab: per-scene players, the chain player, and composition. */
     function OutputTab(props) {
       const { workflow, t, onExport, onScript, busy, exportInfo, exportJob } = props
@@ -2108,7 +2175,7 @@ function roundsTo(seconds, tiers) {
       const [busy, setBusy] = useState(false)
       const [exportInfo, setExportInfo] = useState({})
       const [exportJob, setExportJob] = useState(undefined)
-      const [scriptOpen, setScriptOpen] = useState(false)
+      const [scriptLoading, setScriptLoading] = useState(false)
       const [script, setScript] = useState({ text: '', fileName: '' })
       const [scriptCopied, setScriptCopied] = useState(false)
       const [mismatch, setMismatch] = useState(undefined)
@@ -2320,11 +2387,10 @@ function roundsTo(seconds, tiers) {
         }
       }, [workflow, t])
 
-      /** Ask the Host for the script and show it, ready to copy or save. */
+      /** Ask the Host for the script and put it in the tab. */
       const showScript = useCallback(async () => {
         if (workflow === undefined) return
-        setScriptOpen(true)
-        setScript({ text: '', fileName: '' })
+        setScriptLoading(true)
         try {
           const body = await postJson(WORKBENCH_ROUTE, { action: 'renderScript', workflowId: workflow.id })
           if (!alive.current) return
@@ -2335,6 +2401,8 @@ function roundsTo(seconds, tiers) {
           setScript({ text: String(body.text ?? ''), fileName: String(body.fileName ?? '') })
         } catch (error) {
           if (alive.current) setScript({ text: '', fileName: '', error: error instanceof Error ? error.message : String(error) })
+        } finally {
+          if (alive.current) setScriptLoading(false)
         }
       }, [workflow])
 
@@ -2394,14 +2462,13 @@ function roundsTo(seconds, tiers) {
         if (typeof doc?.addEventListener !== 'function') return undefined
         const onKey = (event) => {
           if (event.key !== 'Escape') return
-          if (scriptOpen) { setScriptOpen(false); return }
           if (mismatch !== undefined) { setMismatch(undefined); return }
           if (assetMenu.length > 0) { setAssetMenu(''); return }
           if (linking.length > 0) { setLinking(''); return }
         }
         doc.addEventListener('keydown', onKey)
         return () => doc.removeEventListener('keydown', onKey)
-      }, [scriptOpen, mismatch, assetMenu, linking])
+      }, [mismatch, assetMenu, linking])
 
       /**
        * Put back whatever the last deletion removed.
@@ -2434,6 +2501,17 @@ function roundsTo(seconds, tiers) {
         if (body?.nodeId !== undefined) setSelectedId(body.nodeId)
       }, [undo, workflow, action])
 
+      // A script that lags its storyboard is worse than none, so the tab
+      // re-renders whenever a scene changes while it is open.
+      const scriptDigest = workflow === undefined
+        ? ''
+        : `${workflow.updatedAt ?? ''}:${String(workflow.nodes?.length ?? 0)}:${String(workflow.globalPrompt ?? '').length}`
+      useEffect(() => {
+        if (tab !== 'script') return
+        if (workflow === undefined) return
+        void showScript()
+        // The digest is the dependency: updatedAt moves on every edit.
+      }, [tab, scriptDigest])
       const nodes = workflow?.nodes ?? []
       const selected = nodes.find((node) => node.id === selectedId)
       const derivedNode = selected === undefined ? undefined : workflow?.derived?.nodes?.[selected.id]
@@ -2565,7 +2643,7 @@ function roundsTo(seconds, tiers) {
         h('div', { className: 'dsh-vg-workbench-body' },
           h('div', { className: 'dsh-vg-workbench-main' },
             h('div', { className: 'dsh-vg-tabs' },
-              ['canvas', 'scene', 'output'].map((name) => h('button', {
+              ['canvas', 'scene', 'output', 'script'].map((name) => h('button', {
                 key: name,
                 type: 'button',
                 className: `dsh-vg-tab${tab === name ? ' is-on' : ''}`,
@@ -2660,7 +2738,18 @@ function roundsTo(seconds, tiers) {
                     if (snapshot !== undefined) setUndo({ kind: 'scene', node: snapshot, nodeTitle: snapshot.title })
                   },
                 })
-                : h(OutputTab, { workflow, t, busy, exportInfo, exportJob, onExport: runExport, onScript: showScript }),
+                : tab === 'output'
+                  ? h(OutputTab, { workflow, t, busy, exportInfo, exportJob, onExport: runExport, onScript: () => setTab('script') })
+                  : h(ScriptTab, {
+                    workflow,
+                    t,
+                    script,
+                    loading: scriptLoading,
+                    onRefresh: showScript,
+                    onCopy: copyScript,
+                    onSave: saveScript,
+                    copied: scriptCopied,
+                  }),
 
             h('div', { className: 'dsh-vg-row-actions dsh-vg-workbench-actions' },
               h('button', {
@@ -2739,43 +2828,6 @@ function roundsTo(seconds, tiers) {
               : null,
           ),
         ),
-
-        // The script preview: selectable text plus the two ways to keep it.
-        scriptOpen
-          ? h('div', { className: 'dsh-vg-dialog-backdrop', onClick: () => setScriptOpen(false) },
-            h('div', { className: 'dsh-vg-dialog is-wide', onClick: (event) => event.stopPropagation() },
-              h('div', { className: 'dsh-vg-dialog-title' }, t('wbScriptTitle')),
-              h('div', { className: 'dsh-vg-hint' }, t('wbScriptHint')),
-              script.error !== undefined
-                ? h('div', { className: 'dsh-vg-banner is-error' }, String(script.error))
-                : h('textarea', {
-                  className: 'dsh-vg-input dsh-vg-script',
-                  readOnly: true,
-                  rows: 18,
-                  value: String(script.text ?? ''),
-                }),
-              h('div', { className: 'dsh-vg-row-actions' },
-                h('button', {
-                  type: 'button',
-                  className: 'dsh-vg-button is-primary',
-                  disabled: (script.text ?? '').length === 0,
-                  onClick: copyScript,
-                }, scriptCopied ? t('wbScriptCopied') : t('wbScriptCopy')),
-                h('button', {
-                  type: 'button',
-                  className: 'dsh-vg-button',
-                  disabled: (script.text ?? '').length === 0,
-                  onClick: saveScript,
-                }, t('wbScriptDownload')),
-                h('button', {
-                  type: 'button',
-                  className: 'dsh-vg-button dsh-vg-ghost',
-                  onClick: () => setScriptOpen(false),
-                }, '×'),
-              ),
-            ),
-          )
-          : null,
 
         mismatch !== undefined
           ? h(MismatchDialog, {
@@ -3027,7 +3079,11 @@ function roundsTo(seconds, tiers) {
 .dsh-vg-dialog-body { margin: 0; font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-secondary, inherit); }
 .dsh-vg-dialog.is-wide { width: min(760px, calc(100% - 32px)); }
 /* The script is read-only text meant to be copied, so it gets a monospace face. */
-.dsh-vg-script { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.7; resize: vertical; white-space: pre; overflow: auto; }
+/* The script tab renders the same text as the download, line by line. */
+.dsh-vg-script-view { display: flex; flex-direction: column; padding: 14px 16px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.22)); background: var(--dsw-alias-bg-layer-1, rgba(127,127,127,.04)); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.75; white-space: pre-wrap; word-break: break-word; overflow: auto; }
+.dsh-vg-script-line.is-heading { font-weight: 600; font-size: 13.5px; }
+.dsh-vg-script-line.is-timed { font-variant-numeric: tabular-nums; }
+.dsh-vg-script-line.is-blank { line-height: 1; opacity: .5; }
 .dsh-vg-chip-row { display: flex; gap: 6px; flex-wrap: wrap; }
 .dsh-vg-destructive { padding-top: 8px; border-top: 1px dashed var(--dsw-alias-border-l1, rgba(127,127,127,.24)); }
 /* The undo strip: neutral, not a warning, but impossible to miss. */

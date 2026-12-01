@@ -1522,9 +1522,12 @@ await check('the script route returns text the browser can save', async () => {
   assert.match(rendered.json().text, /《下载》/)
   assert.equal(rendered.json().bytes, Buffer.byteLength(rendered.json().text, 'utf8'))
 
-  // Rendering must not touch the document.
+  // Rendering must not touch the document. Both reads go through the same
+  // route, so normalization cannot account for a difference.
+  const before = (await callRoute(handler, { method: 'GET', url: `/wb?id=${workflow.id}` })).json().workflow
+  await callRoute(handler, { method: 'POST', body: { action: 'renderScript', workflowId: workflow.id } })
   const after = (await callRoute(handler, { method: 'GET', url: `/wb?id=${workflow.id}` })).json().workflow
-  assert.equal(after.updatedAt, a.updatedAt, 'a projection writes nothing')
+  assert.equal(after.updatedAt, before.updatedAt, 'a projection writes nothing')
 })
 
 await check('removing a material answers with the row it dropped', async () => {
