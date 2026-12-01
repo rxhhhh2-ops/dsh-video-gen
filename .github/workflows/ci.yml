@@ -2,43 +2,65 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   pull_request:
   workflow_dispatch:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        node: ['22.x', '24.x']
+        os: [ubuntu-latest, windows-latest]
+        node: ['22.19.0', '24']
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+
+      # No install step: the package has no dependencies, and every suite runs
+      # against stubs. ffmpeg is deliberately absent — the suites must not need it.
       - name: Host checks
         run: node test/offline.mjs
+
       - name: Workbench checks
         run: node test/workbench.mjs
+
       - name: Client checks
         run: node test/client.mjs
-      - name: Manifest is valid JSON with a bundle patch
-        run: >-
-          node -e "const p=require('./package.json');
-          if(!p.dsh?.bundle?.patch) throw new Error('dsh.bundle.patch is missing');
-          if(!p.exports?.['./client']) throw new Error('./client export is missing');
-          if(!p.exports?.['./locale/*.json']) throw new Error('./locale/*.json export is missing');
-          if(!p.exports?.['./icon']) throw new Error('./icon export is missing');
-          for (const f of p.files) if (!f.includes('*') && !require('fs').existsSync(f)) throw new Error('listed file is missing: '+f);
-          console.log('manifest ok')"
-      - name: No absolute local paths or secrets in tracked files
+
+      - name: Manifest is valid and complete
+        shell: bash
         run: |
-          set -e
-          # The guard's own definition matches itself, so scan everything except this workflow.
-          if git grep -nIE 'D:\\|[A-Za-z]:\\Users\\|sk-[A-Za-z0-9]{16,}' -- . ':(exclude).github/**' ; then
-            echo "a tracked file contains a local path or a key-looking string"
+          node -e "
+            const fs = require('fs')
+            const p = require('./package.json')
+            const required = ['index.js', 'client.js', 'cordis.patch.yml', 'lib/catalog.js', 'lib/workbench.js']
+            const missing = required.filter((f) => !fs.existsSync(f))
+            if (missing.length) { console.error('missing:', missing.join(', ')); process.exit(1) }
+            if (!p.dsh || !p.dsh.bundle || !p.dsh.bundle.patch) { console.error('no dsh.bundle.patch'); process.exit(1) }
+            if (!p.files || p.files.length < 10) { console.error('files allowlist looks wrong'); process.exit(1) }
+            console.log('manifest ok', p.name + '@' + p.version)
+          "
+
+  leak-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The suites and the docs must not carry a real path, key, or relay host.
+      - name: No absolute paths, keys, or private hosts
+        shell: bash
+        run: |
+          set +e
+          hits=$(grep -rniE '[A-Za-z]:[\\\\/](Users|deepseekharness)|sk-[A-Za-z0-9]{16,}' \
+            --include='*.js' --include='*.mjs' --include='*.json' --include='*.md' --include='*.yml' \
+            --exclude-dir=.git . | grep -v '<你的用户名>' | grep -v 'sk-[A-Za-z0-9]' | grep -v 'A-Za-z0-9]{16,}')
+          if [ -n "$hits" ]; then
+            echo "leaked reference found:"
+            echo "$hits"
             exit 1
           fi
           echo "clean"

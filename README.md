@@ -76,16 +76,22 @@ No provider here renders thirty seconds in one call. Generate a shot list instea
 
 ### With the workbench
 
-Open **Video workbench** in the sidebar, add scenes, and link them by dragging from a node's right dot to another node's link button. Then:
+Open **Video workbench** in the sidebar, or the **工作台** tab beside **视频** in a conversation. Add scenes, then link them: press a node's right dot and click the other block.
 
-- give each scene a background image and one or more `@name` materials;
-- write its timed prompt (`0-2s: @角色甲 smiles`, `2-5s: @角色甲 turns`);
-- set its duration and, if you want, override the storyboard parameters;
-- press **Generate whole chain**.
+Each scene block carries what you edit while writing:
 
-Scenes run in order, and each joined scene starts from the previous scene's extracted tail frame — not from its own image. Editing any upstream scene marks everything after it **stale** while keeping the clips playable, so you can decide what to redo. **Compose video** joins the chain into one file, with an optional crossfade.
+- **materials** — click the `+` (or a block's dashed tile) and pick character, background, or prop; the image becomes a thumbnail with an `@name` you reference in prompts;
+- **a timeline** — `0-2s` / `2-5s` rows, with gaps, overlaps, and out-of-range rows flagged as you type;
+- **duration** — with the tiers the active provider actually accepts, and a warning when a number will be rounded;
+- **the join** — on or off per link; a joined scene shows the frame it will start from.
 
-Two guard rails you will meet: a background that differs from the previous scene raises a suggestion with **Turn the join off** / **Keep the join** (it never blocks), and a scene that is marked as a continuation has its parameters aligned to its upstream — seed included — because the same first frame with a different seed reads as a cut.
+Four tabs: **Canvas** (drag to arrange, ctrl-wheel to zoom, alt-drag to pan), **Scene** (the editor above), **Output** (players, composition, progress), and **Script** (the storyboard as readable text).
+
+**Generate whole chain** runs the scenes in order. Each joined scene starts from the previous scene's *extracted tail frame*, not from its own image. A transient failure is retried twice before it stops the chain.
+
+Editing any upstream scene marks everything after it **stale** while keeping the clips playable, and the banner offers **Regenerate every stale scene** or **Ignore and keep the old result**. **Compose video** joins the chain into one file; the composition runs as a job with a real ffmpeg progress bar, and **Export script** writes the storyboard as a screenplay you can read, diff, or hand to someone else.
+
+Guard rails you will meet: a background that differs from the previous scene raises a suggestion with **Turn the join off** / **Keep the join** (it never blocks); a scene marked as a continuation has its parameters aligned to its upstream — seed included — because the same first frame with a different seed reads as a cut; and the three deletions that cost real work to redo (a material, a moment, a scene) leave a one-step **Undo** strip.
 
 ### By hand
 
@@ -100,6 +106,31 @@ Keep one action per clip, and copy the style sentence verbatim into every shot s
 
 The workbench shells out to `ffmpeg` and `ffprobe` to extract join frames, probe clip geometry, and compose the final video. Set `ffmpegPath` and `ffprobePath` in the settings page if they are not on `PATH`; a missing binary makes tail extraction fail loudly rather than silently joining nothing.
 
+## The script
+
+The **Script** tab renders one storyboard as plain text. It is not the generator's prompt: a prompt is one run-on paragraph of directives, while a script separates who is on screen, what happens when, and where the picture cuts.
+
+```
+《剧情工作台》
+分镜脚本 · 共 3 场 · 约 12 秒
+导出时间 2026-12-01
+
+第 1 场　场景 1　4 秒
+出场：女仆（角色）、鲸鱼尾巴（道具）、茶杯（道具）、背景1（背景）
+
+  0–2s　@背景1 @女仆 蓝发女仆抬头，露出惊讶又开心的笑
+  2–3s　@女仆 @茶杯 手边红茶冒着热
+  3–4s　@鲸鱼尾巴 尾巴轻轻摆了一下
+
+※ 成片：videos/whale-maid.mp4
+```
+
+- one block per scene, with its duration and the materials on screen — names and kinds, not just `@handles`;
+- a timeline that accounts for every second: a gap says *holds* rather than skipping, because that is what the generator actually does with it;
+- notes at the bottom carry what a reader needs before shooting: dangling `@` references, trimmed moments, a stale scene, where the clip sits.
+
+Reading it is read-only: ten renders leave the document's `updatedAt` untouched.
+
 ## Limitations
 
 - Duration tiers differ per provider (Kling/Seedance/Wan/Zhipu/Runway 5 and 10, MiniMax 6 and 10, Veo 4/6/8, Sora and relays 4/8/12). An unsupported value snaps to the nearest tier and the result reports it.
@@ -109,6 +140,26 @@ The workbench shells out to `ffmpeg` and `ffprobe` to extract join frames, probe
 - Provider model lists are enumerable only where the vendor publishes one (OpenAI-shaped `/models`, and Google `:listModels`). Elsewhere the dropdown offers the documented ids plus anything you pin by hand.
 - A model list is cached on disk and only replaced by a non-empty live answer, so one failed fetch never empties the picker.
 - Generation polls for minutes; cancelling the tool call stops the polling at once.
+
+## Repository layout
+
+```
+index.js                  Host plugin: 13 same-origin routes, 4 tools, config defaults
+client.js                 Browser bundle: card, gallery, settings page, workbench
+cordis.patch.yml          The bundle row this package inserts
+lib/catalog.js            Provider catalog: fields, tiers, capabilities, probe style
+lib/providers.js          Nine adapters, each submit → poll → download
+lib/probe.js              Read-only probes that answer "is this key accepted"
+lib/state.js              Gallery, settings, and model cache on disk
+lib/workbench.js          Storyboard domain: graph rules, timeline, prompts, staleness
+lib/workbench-store.js    One JSON per storyboard, atomic writes, quarantined corrupt files
+lib/workbench-runner.js   Sequential chain execution, retry, cancel, first-frame provenance
+lib/workbench-http.js     Document CRUD, node actions, materials, jobs, composition
+lib/ffmpeg.js             Probe, frame extraction, concat, crossfade, progress
+test/                     Three offline suites, 168 checks total
+docs/DETAIL.md            Reference: every route, every field, every rule
+docs/WORKBENCH-PRD.md     The workbench specification it was built against
+```
 
 ## Test
 
@@ -134,3 +185,19 @@ The client needs no change: every card, field, dropdown, and chip is rendered fr
 ## License
 
 MIT. The icon in `icon.svg` was drawn for this package.
+
+## Contributing
+
+Issues and pull requests are welcome. What helps most:
+
+- **A provider adapter that broke.** Vendors change their submit/poll shapes. Include the request that failed and the response body (redact the key).
+- **A workbench rule that got in your way.** The graph is one-in/one-out by design, so a branch or a cycle is refused; if you needed one, say what you were building.
+- **A test that does not reproduce.** All three suites are offline and deterministic, so a failure is a real one — paste the check name.
+
+Before opening a pull request:
+
+```bash
+npm test    # offline, workbench, client — no network, no ffmpeg needed
+```
+
+The suites stub the provider calls and the tail extraction, so ordering, first-frame provenance, and staleness are asserted rather than inferred. A change to those rules needs a check that fails without it.
