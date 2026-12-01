@@ -1,97 +1,98 @@
-{
-  "name": "dsh-video-gen",
-  "version": "1.0.0",
-  "description": "Video generation for DeepSeek Harness: nine providers, a graphical settings page, a clip gallery, and a storyboard workbench that chains scenes with automatic tail-to-first-frame joins.",
-  "type": "module",
-  "main": "index.js",
-  "exports": {
-    ".": "./index.js",
-    "./client": "./client.js",
-    "./package.json": "./package.json",
-    "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
-  },
-  "files": [
-    "index.js",
-    "client.js",
-    "lib/providers.js",
-    "lib/catalog.js",
-    "lib/probe.js",
-    "lib/state.js",
-    "lib/workbench.js",
-    "lib/workbench-store.js",
-    "lib/workbench-runner.js",
-    "lib/workbench-http.js",
-    "lib/ffmpeg.js",
-    "cordis.patch.yml",
-    "locale/*.json",
-    "docs/DETAIL.md",
-    "icon.svg",
-    "README.md",
-    "README.zh.md",
-    "LICENSE",
-    "test/offline.mjs",
-    "test/client.mjs",
-    "test/workbench.mjs",
-    "docs/WORKBENCH-PRD.md"
-  ],
-  "dsh": {
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    },
-    "client": {
-      "platform": "web",
-      "inject": [
-        "@deepseek-ai/dsh-client-ui-tool",
-        "@deepseek-ai/dsh-client-ui-conversation"
-      ]
-    }
-  },
-  "peerDependencies": {
-    "@deepseek-ai/schemastery": ">=3.18.4 <4"
-  },
-  "peerDependenciesMeta": {
-    "@deepseek-ai/schemastery": {
-      "optional": true
-    }
-  },
-  "scripts": {
-    "test:workbench": "node test/workbench.mjs",
-    "test:client": "node test/client.mjs",
-    "test:host": "node test/offline.mjs",
-    "test": "node test/offline.mjs && node test/workbench.mjs && node test/client.mjs"
-  },
-  "engines": {
-    "node": "^22.19.0 || >=24.0.0"
-  },
-  "keywords": [
-    "deepseek",
-    "deepseek-harness",
-    "dsh",
-    "dsh-plugin",
-    "cordis",
-    "video-generation",
-    "text-to-video",
-    "image-to-video",
-    "kling",
-    "seedance",
-    "hailuo",
-    "minimax",
-    "veo",
-    "sora",
-    "wan",
-    "dashscope",
-    "runway",
-    "openai-compatible",
-    "byok"
-  ],
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/<你的用户名>/dsh-video-gen.git"
-  },
-  "bugs": {
-    "url": "https://github.com/<你的用户名>/dsh-video-gen/issues"
-  },
-  "homepage": "https://github.com/<你的用户名>/dsh-video-gen#readme",
-  "license": "MIT"
+﻿{
+    "name":  "dsh-video-gen",
+    "version":  "1.0.0",
+    "description":  "Video generation for DeepSeek Harness: nine providers, a graphical settings page, a clip gallery, and a storyboard workbench that chains scenes with automatic tail-to-first-frame joins.",
+    "type":  "module",
+    "main":  "index.js",
+    "exports":  {
+                    ".":  "./index.js",
+                    "./client":  "./client.js",
+                    "./package.json":  "./package.json",
+                    "./locale/*.json":  "./locale/*.json",
+                    "./icon":  "./icon.svg"
+                },
+    "files":  [
+                  "index.js",
+                  "client.js",
+                  "lib/providers.js",
+                  "lib/catalog.js",
+                  "lib/probe.js",
+                  "lib/state.js",
+                  "lib/workbench.js",
+                  "lib/workbench-store.js",
+                  "lib/workbench-runner.js",
+                  "lib/workbench-http.js",
+                  "lib/ffmpeg.js",
+                  "cordis.patch.yml",
+                  "locale/*.json",
+                  "docs/DETAIL.md",
+                  "icon.svg",
+                  "README.md",
+                  "README.zh.md",
+                  "LICENSE",
+                  "test/offline.mjs",
+                  "test/client.mjs",
+                  "test/workbench.mjs",
+                  "docs/WORKBENCH-PRD.md",
+                  "docs/PUBLISH.md"
+              ],
+    "dsh":  {
+                "bundle":  {
+                               "patch":  "./cordis.patch.yml"
+                           },
+                "client":  {
+                               "platform":  "web",
+                               "inject":  [
+                                              "@deepseek-ai/dsh-client-ui-tool",
+                                              "@deepseek-ai/dsh-client-ui-conversation"
+                                          ]
+                           }
+            },
+    "peerDependencies":  {
+                             "@deepseek-ai/schemastery":  "\u003e=3.18.4 \u003c4"
+                         },
+    "peerDependenciesMeta":  {
+                                 "@deepseek-ai/schemastery":  {
+                                                                  "optional":  true
+                                                              }
+                             },
+    "scripts":  {
+                    "test:workbench":  "node test/workbench.mjs",
+                    "test:client":  "node test/client.mjs",
+                    "test:host":  "node test/offline.mjs",
+                    "test":  "node test/offline.mjs \u0026\u0026 node test/workbench.mjs \u0026\u0026 node test/client.mjs"
+                },
+    "engines":  {
+                    "node":  "^22.19.0 || \u003e=24.0.0"
+                },
+    "keywords":  [
+                     "deepseek",
+                     "deepseek-harness",
+                     "dsh",
+                     "dsh-plugin",
+                     "cordis",
+                     "video-generation",
+                     "text-to-video",
+                     "image-to-video",
+                     "kling",
+                     "seedance",
+                     "hailuo",
+                     "minimax",
+                     "veo",
+                     "sora",
+                     "wan",
+                     "dashscope",
+                     "runway",
+                     "openai-compatible",
+                     "byok"
+                 ],
+    "repository":  {
+                       "type":  "git",
+                       "url":  "git+https://github.com/\u003c你的用户名\u003e/dsh-video-gen.git"
+                   },
+    "bugs":  {
+                 "url":  "https://github.com/\u003c你的用户名\u003e/dsh-video-gen/issues"
+             },
+    "homepage":  "https://github.com/\u003c你的用户名\u003e/dsh-video-gen#readme",
+    "license":  "MIT"
 }
