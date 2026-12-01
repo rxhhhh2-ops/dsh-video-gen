@@ -2012,7 +2012,7 @@ function roundsTo(seconds, tiers) {
 
     /** The output tab: per-scene players, the chain player, and composition. */
     function OutputTab(props) {
-      const { workflow, t, onExport, busy, exportInfo } = props
+      const { workflow, t, onExport, busy, exportInfo, exportJob } = props
       const chain = useMemo(() => {
         const found = (workflow?.derived?.chains ?? []).find((entry) => entry.nodes.includes(workflow?.selectedChainHead))
         return found?.nodes ?? []
@@ -2036,6 +2036,24 @@ function roundsTo(seconds, tiers) {
           }, busy ? t('wbExporting') : t('wbExport')),
         ),
         exportInfo?.error !== undefined ? h('div', { className: 'dsh-vg-banner is-error' }, String(exportInfo.error)) : null,
+        // While composing, show the fraction ffmpeg itself reports.
+        exportJob !== undefined && exportJob.status === 'running'
+          ? h('div', null,
+            h('div', { className: 'dsh-vg-progress' },
+              h('div', { className: 'dsh-vg-progress-bar' },
+                h('div', { className: 'dsh-vg-progress-fill', style: { width: `${String(Math.round((exportJob.fraction ?? 0) * 100))}%` } }),
+              ),
+              h('span', { className: 'dsh-vg-hint' },
+                `${t('wbExporting')} ${String(Math.round((exportJob.fraction ?? 0) * 100))}%`,
+              ),
+            ),
+          )
+          : null,
+        exportJob !== undefined && exportJob.status === 'done' && exportJob.export !== undefined
+          ? h('div', { className: 'dsh-vg-banner is-ok' },
+            `${String(exportJob.export.fileName)} · ${(Number(exportJob.export.bytes ?? 0) / 1048576).toFixed(1)} MB`,
+          )
+          : null,
         exportInfo?.export !== undefined
           ? h('div', { className: 'dsh-vg-banner is-ok' },
             `${String(exportInfo.export.fileName)} · ${(Number(exportInfo.export.bytes ?? 0) / 1048576).toFixed(1)} MB`,
@@ -2073,6 +2091,7 @@ function roundsTo(seconds, tiers) {
       const [status, setStatus] = useState('')
       const [busy, setBusy] = useState(false)
       const [exportInfo, setExportInfo] = useState({})
+      const [exportJob, setExportJob] = useState(undefined)
       const [mismatch, setMismatch] = useState(undefined)
       const [job, setJob] = useState(undefined)
       // The in-progress link lives here, not in the canvas: the canvas remounts
@@ -2104,6 +2123,7 @@ function roundsTo(seconds, tiers) {
             ? current
             : (body.workflow.selectedChainHead ?? body.workflow.nodes[0]?.id ?? '')))
           setJob(body.workflow.derived?.job ?? undefined)
+          setExportJob(body.workflow.derived?.exportJob ?? undefined)
         } catch (error) {
           if (alive.current) setStatus(error instanceof Error ? error.message : String(error))
         }
@@ -2135,6 +2155,29 @@ function roundsTo(seconds, tiers) {
           alive.current = false
         }
       }, [loadList])
+
+      // The composition runs in its own job, so it gets its own poll. A
+      // finished export also reloads the document, because the Host recorded
+      // the file on it.
+      useEffect(() => {
+        if (workflow === undefined) return undefined
+        if (exportJob?.status !== 'running') return undefined
+        const timer = setInterval(async () => {
+          try {
+            const body = await getJson(`${WORKBENCH_EXPORT_ROUTE}?workflowId=${encodeURIComponent(workflow.id)}`)
+            if (!alive.current) return
+            setExportJob(body.job ?? undefined)
+            if (body.job === null || body.job === undefined || body.job.status !== 'running') {
+              if (body.job?.status === 'done') setExportInfo({ export: body.job.export, plan: body.job.plan })
+              if (body.job?.status === 'failed') setExportInfo({ error: body.job.error ?? '导出失败' })
+              await loadOne(workflow.id)
+            }
+          } catch {
+            // Retried on the next tick.
+          }
+        }, 1500)
+        return () => clearInterval(timer)
+      }, [workflow, exportJob, loadOne])
 
       // Poll the job only while one is running; the Host is the one doing the
       // work, so an idle page has no reason to keep asking.
@@ -2261,8 +2304,14 @@ function roundsTo(seconds, tiers) {
         setBusy(true)
         setExportInfo({})
         try {
+          // The route answers 202 with a job: a composition can take minutes.
           const body = await postJson(WORKBENCH_EXPORT_ROUTE, { workflowId: workflow.id })
           if (!alive.current) return
+          if (body.job !== undefined) {
+            setExportJob(body.job)
+            setExportInfo({ plan: body.plan })
+            return
+          }
           setExportInfo(body)
           if (body.workflow !== undefined) setWorkflow(body.workflow)
         } catch (error) {
@@ -2476,7 +2525,7 @@ function roundsTo(seconds, tiers) {
                     if (remaining.length === 0) setTab('canvas')
                   },
                 })
-                : h(OutputTab, { workflow, t, busy, exportInfo, onExport: runExport }),
+                : h(OutputTab, { workflow, t, busy, exportInfo, exportJob, onExport: runExport }),
 
             h('div', { className: 'dsh-vg-row-actions dsh-vg-workbench-actions' },
               h('button', {

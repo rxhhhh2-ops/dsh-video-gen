@@ -366,6 +366,8 @@ const workbenchDoc = {
 }
 
 const workbenchLog = []
+/** The export job the stub reports; tests advance it by hand. */
+let exportJob = null
 
 /** Restore the fixture between workbench tests, since the stub mutates it. */
 function resetWorkbench() {
@@ -411,6 +413,7 @@ function resetWorkbench() {
   workbenchDoc.globalPrompt = '水彩画风，柔光'
   fixtureChains = [{ head: 'node_a', nodes: ['node_a', 'node_b'], titles: ['开场', '转身'] }]
   workbenchDoc.export = { transition: 'fade', transitionMs: 500 }
+  exportJob = null
 }
 
 /** The payload the workbench route answers with, derived the way the Host does. */
@@ -424,6 +427,7 @@ function workbenchPayload() {
       selectedChainHead: fixtureChains[0].head,
       durations: [4, 8, 12],
       tails: { node_b: { nodeId: 'node_a', runId: 'run_a' } },
+      exportJob,
       busy: false,
       job: null,
       wellFormed: true,
@@ -583,8 +587,22 @@ globalThis.fetch = async (url, options = {}) => {
   if (target.startsWith('/plugins/dsh-video-gen/workbench-job')) {
     return jsonResponse({ job: { id: 'job_1', status: 'running', cursor: 0, total: 2, currentNodeId: workbenchDoc.nodes[0].id, results: [] } })
   }
-  if (target === '/plugins/dsh-video-gen/workbench-export') {
-    return jsonResponse({ ok: true, export: { fileName: '成片.mp4', bytes: 4194304 }, workflow: workbenchPayload() })
+  if (target === '/plugins/dsh-video-gen/workbench-export' && options.method === 'POST') {
+    const posted = JSON.parse(String(options.body))
+    fetchLog.push(posted)
+    exportJob = {
+      id: 'exp-1',
+      status: 'running',
+      fraction: 0,
+      seconds: 0,
+      totalSeconds: 12,
+      elapsedMs: 0,
+      plan: { transition: 'fade' },
+    }
+    return jsonResponse({ ok: true, job: exportJob, plan: { transition: 'fade' } }, 202)
+  }
+  if (target.startsWith('/plugins/dsh-video-gen/workbench-export')) {
+    return jsonResponse({ job: exportJob })
   }
   return jsonResponse({ error: `no stub for ${target}` }, 404)
 }
@@ -1339,10 +1357,25 @@ await check('the output tab lists the chain clips and composes a video', async (
   await page.render()
   const posted = fetchLog.find((entry) => entry.url === '/plugins/dsh-video-gen/workbench-export' && entry.method === 'POST')
   assert.ok(posted !== undefined, 'composing must post to the export route')
-  assert.match(page.html(), /成片\.mp4/)
+  // The route answered with a job, so the page shows a progress bar, not a file.
+  assert.match(page.html(), /dsh-vg-progress-fill/)
+  assert.match(page.html(), /合成中… 0%/)
+
 })
 
 resetWorkbench()
+await check('a finished export shows its file on the output tab', async () => {
+  resetWorkbench()
+  exportJob = { id: 'exp-9', status: 'done', fraction: 1, seconds: 12, totalSeconds: 12, elapsedMs: 900, export: { fileName: '成片.mp4', bytes: 4194304 } }
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '成片'), 'the output tab').props.onClick()
+  await page.render()
+  assert.match(page.html(), /成片\.mp4/)
+  assert.match(page.html(), /4\.0 MB/)
+  assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-progress-fill')).length, 0, 'no bar once it is done')
+})
+
 await check('the export tabs expose the transition controls', async () => {
   const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
   await page.render()

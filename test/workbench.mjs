@@ -1378,7 +1378,13 @@ await check('the export route refuses a chain with no clips and plans a crossfad
   assert.equal(dry.statusCode, 200)
   assert.equal(dry.json().plan.transition, 'none', 'a single clip needs no transition')
 
-  const exported = await callRoute(handler, { method: 'POST', body: { workflowId: workflow.id } })
+  // The default call starts a job; the blocking shape is opt-in.
+  const started = await callRoute(handler, { method: 'POST', body: { workflowId: workflow.id } })
+  assert.equal(started.statusCode, 202)
+  assert.equal(started.json().job.status, 'running')
+  assert.equal(typeof started.json().job.fraction, 'number')
+
+  const exported = await callRoute(handler, { method: 'POST', body: { workflowId: workflow.id, sync: true } })
   assert.equal(exported.statusCode, 200)
   assert.equal(exported.json().ok, true)
   assert.ok(exported.json().export.fileName.endsWith('.mp4'))
@@ -1411,7 +1417,7 @@ await check('a geometry mismatch makes the export route recompose instead of cop
       '/tmp/B.mp4': { ok: true, width: 1280, height: 720, codec: 'h264', frameRate: '24/1', durationSeconds: 4 },
     },
   })
-  const exported = await callRoute(http.byPath.get('/wb-export'), { method: 'POST', body: { workflowId: workflow.id } })
+  const exported = await callRoute(http.byPath.get('/wb-export'), { method: 'POST', body: { workflowId: workflow.id, sync: true } })
   assert.equal(exported.statusCode, 200)
   assert.equal(exported.json().plan.transition, 'crossfade')
   assert.equal(exported.json().plan.reencode, true)
