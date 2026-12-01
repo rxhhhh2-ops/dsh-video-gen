@@ -146,6 +146,11 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
       wbZoomIn: { en: 'Zoom in', zh: '放大' },
       wbZoomOut: { en: 'Zoom out', zh: '缩小' },
       wbZoomReset: { en: 'Reset zoom', zh: '实际大小' },
+      wbUndoAsset: { en: 'Material removed', zh: '已删除素材' },
+      wbUndoSegment: { en: 'Moment removed', zh: '已删除时间点' },
+      wbUndoScene: { en: 'Scene deleted', zh: '已删除场景' },
+      wbUndo: { en: 'Undo', zh: '撤销' },
+      wbUndoHint: { en: 'Undo puts it back where it was.', zh: '撤销会把它放回原来的位置。' },
       wbGlobal: { en: 'Global prompt', zh: '全局提示词' },
       wbGlobalHint: { en: 'Style, quality, camera language. Applies to every scene; a scene prompt wins on the same dimension.', zh: '画风、画质、镜头语言。作用于所有场景；同一维度以场景提示词为准。' },
       wbSceneGlobal: { en: 'Scene prompt prefix', zh: '本场景提示词前缀' },
@@ -1735,7 +1740,7 @@ function roundsTo(seconds, tiers) {
       const {
         workflow, node, normalized, t, lang, busy, durations, tail,
         onRename, onDuration, onSegments, onScenePrompt, onAssetSave, onAssetRemove,
-        onParams, onRegenerate, onSelect, onDuplicate, onDelete,
+        onParams, onRegenerate, onSelect, onDuplicate, onDelete, onRemoveSegment,
       } = props
       const [draftName, setDraftName] = useState(node?.title ?? '')
       const [uploading, setUploading] = useState(false)
@@ -1912,7 +1917,7 @@ function roundsTo(seconds, tiers) {
             h('button', {
               type: 'button',
               className: 'dsh-vg-button dsh-vg-small dsh-vg-ghost',
-              onClick: () => onAssetRemove(asset),
+              onClick: () => onAssetRemove(asset, node),
             }, t('wbRemove')),
           )),
         ),
@@ -1971,7 +1976,7 @@ function roundsTo(seconds, tiers) {
             h('button', {
               type: 'button',
               className: 'dsh-vg-button dsh-vg-small dsh-vg-ghost',
-              onClick: () => onSegments(segments.filter((_, at) => at !== index)),
+              onClick: () => onRemoveSegment(index, node),
             }, t('wbRemove')),
             )
           }),
@@ -2107,6 +2112,8 @@ function roundsTo(seconds, tiers) {
       const [dragPos, setDragPos] = useState({})
       // Canvas zoom, as a multiplier. 1 means "actual size".
       const [zoom, setZoom] = useState(1)
+      // One level of undo, for the three deletions that cost real work to redo.
+      const [undo, setUndo] = useState(undefined)
       const pendingInput = useRef(undefined)
       const alive = useRef(true)
 
@@ -2336,6 +2343,37 @@ function roundsTo(seconds, tiers) {
         return () => doc.removeEventListener('keydown', onKey)
       }, [mismatch, assetMenu, linking])
 
+      /**
+       * Put back whatever the last deletion removed.
+       *
+       * Each kind restores through its own action, because a material is a field
+       * on a scene, a moment is a row in its timeline, and a scene is a whole
+       * node the document no longer has.
+       */
+      const undoLast = useCallback(async () => {
+        if (undo === undefined || workflow === undefined) return
+        const target = undo
+        setUndo(undefined)
+        if (target.kind === 'asset') {
+          await action({ action: 'upsertAsset', nodeId: target.nodeId, asset: target.asset })
+          setSelectedId(target.nodeId)
+          return
+        }
+        if (target.kind === 'segment') {
+          const live = (workflow.nodes ?? []).find((node) => node.id === target.nodeId)
+          if (live === undefined) return
+          const segments = Array.isArray(live.segments) ? [...live.segments] : []
+          // Back to its original slot, not appended: a moment carries a time range
+          // and the order is how the timeline reads.
+          segments.splice(Math.min(target.index, segments.length), 0, target.segment)
+          await action({ action: 'setSegments', nodeId: target.nodeId, segments })
+          setSelectedId(target.nodeId)
+          return
+        }
+        const body = await action({ action: 'restoreNode', node: target.node })
+        if (body?.nodeId !== undefined) setSelectedId(body.nodeId)
+      }, [undo, workflow, action])
+
       const nodes = workflow?.nodes ?? []
       const selected = nodes.find((node) => node.id === selectedId)
       const derivedNode = selected === undefined ? undefined : workflow?.derived?.nodes?.[selected.id]
@@ -2407,6 +2445,25 @@ function roundsTo(seconds, tiers) {
             }, entry.titles.join(' → '))),
           )
           : null,
+
+        // One line, right where the change happened, with the one action that
+        // reverses it. It disappears when the next edit lands.
+        undo === undefined
+          ? null
+          : h('div', { className: 'dsh-vg-banner is-undo' },
+            h('span', null, `${t(undo.kind === 'asset' ? 'wbUndoAsset' : undo.kind === 'segment' ? 'wbUndoSegment' : 'wbUndoScene')}：${undo.kind === 'asset' ? undo.asset.name : undo.kind === 'scene' ? undo.nodeTitle : undo.segment.text.slice(0, 24)}`),
+            h('button', {
+              type: 'button',
+              className: 'dsh-vg-button dsh-vg-small',
+              disabled: running,
+              onClick: () => undoLast(),
+            }, t('wbUndo')),
+            h('button', {
+              type: 'button',
+              className: 'dsh-vg-button dsh-vg-small dsh-vg-ghost',
+              onClick: () => setUndo(undefined),
+            }, '×'),
+          ),
 
         stale.length > 0
           ? h('div', { className: 'dsh-vg-banner is-warn' },
@@ -2507,7 +2564,21 @@ function roundsTo(seconds, tiers) {
                   onSegments: (segments) => action({ action: 'setSegments', nodeId: selectedId, segments }),
                   onScenePrompt: (prompt) => action({ action: 'setGlobalPrompt', nodeId: selectedId, prompt }),
                   onAssetSave: (file, kind, name) => uploadAsset(file, kind, name, selectedId),
-                  onAssetRemove: (asset) => action({ action: 'removeAsset', nodeId: selectedId, assetId: asset.id }),
+                  onAssetRemove: async (asset, node) => {
+                    const body = await action({ action: 'removeAsset', nodeId: selectedId, assetId: asset.id })
+                    // The Host answers with the asset it dropped; remembering it
+                    // is what makes the undo a real restore and not a re-upload.
+                    const removed = body?.removedAsset ?? asset
+                    setUndo({ kind: 'asset', nodeId: selectedId, asset: removed, nodeTitle: node?.title ?? '' })
+                  },
+                  onRemoveSegment: async (index, node) => {
+                    const segments = Array.isArray(node?.segments) ? node.segments : []
+                    const removed = segments[index]
+                    if (removed === undefined) return
+                    const next = segments.filter((_, at) => at !== index)
+                    await action({ action: 'setSegments', nodeId: selectedId, segments: next })
+                    setUndo({ kind: 'segment', nodeId: selectedId, segment: removed, index, nodeTitle: node?.title ?? '' })
+                  },
                   onParams: (params) => action({ action: 'setParams', nodeId: selectedId, params }),
                   onRegenerate: () => startJob({ action: 'regenerate', nodeId: selectedId }),
                   onSelect: () => setTab('canvas'),
@@ -2517,12 +2588,16 @@ function roundsTo(seconds, tiers) {
                   },
                   onDelete: async () => {
                     if (!globalThis.confirm?.(t('wbDeleteSceneAsk'))) return
+                    // The document is about to lose the node, so keep a copy first:
+                    // undoing this has to recreate the scene, not just its edges.
+                    const snapshot = selected === undefined ? undefined : JSON.parse(JSON.stringify(selected))
                     const body = await action({ action: 'deleteNode', nodeId: selectedId })
                     // The node is gone, so selection has to move or the inspector
                     // would keep rendering a scene that no longer exists.
                     const remaining = body?.workflow?.nodes ?? []
                     setSelectedId(remaining[0]?.id ?? '')
                     if (remaining.length === 0) setTab('canvas')
+                    if (snapshot !== undefined) setUndo({ kind: 'scene', node: snapshot, nodeTitle: snapshot.title })
                   },
                 })
                 : h(OutputTab, { workflow, t, busy, exportInfo, exportJob, onExport: runExport }),
@@ -2855,6 +2930,8 @@ function roundsTo(seconds, tiers) {
 .dsh-vg-dialog-body { margin: 0; font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-secondary, inherit); }
 .dsh-vg-chip-row { display: flex; gap: 6px; flex-wrap: wrap; }
 .dsh-vg-destructive { padding-top: 8px; border-top: 1px dashed var(--dsw-alias-border-l1, rgba(127,127,127,.24)); }
+/* The undo strip: neutral, not a warning, but impossible to miss. */
+.dsh-vg-banner.is-undo { background: var(--dsw-alias-bg-layer-2, rgba(127,127,127,.1)); color: inherit; }
 /* Duration tiers: the lengths the provider actually accepts. */
 .dsh-vg-tier { font: inherit; font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.32)); background: none; color: inherit; cursor: pointer; }
 .dsh-vg-tier.is-on { background: var(--dsw-alias-brand-primary, #4c78ff); border-color: transparent; color: #fff; }

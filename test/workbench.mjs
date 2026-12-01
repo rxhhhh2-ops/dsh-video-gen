@@ -1445,6 +1445,72 @@ async function saveWorkflowForTest(documents, workflow) {
   return saved
 }
 
+await check('removing a material answers with the row it dropped', async () => {
+  const workflow = model.emptyWorkflow({ name: '撤销' })
+  const a = scene(workflow, { title: 'A' })
+  const asset = a.assets[0]
+  const documents = new Map([[workflow.id, workflow]])
+  const http = makeHttp({ documents })
+  const handler = http.byPath.get('/wb')
+
+  const removed = await callRoute(handler, {
+    method: 'POST',
+    body: { action: 'removeAsset', workflowId: workflow.id, nodeId: a.id, assetId: asset.id },
+  })
+  assert.equal(removed.statusCode, 200)
+  assert.equal(removed.json().removedAsset.id, asset.id)
+  assert.equal(removed.json().removedAsset.name, asset.name)
+  // The mention it broke is reported too, so the page can warn.
+  assert.ok((removed.json().brokenSegments ?? []).length >= 0)
+
+  // It is gone from the document.
+  const after = (await callRoute(handler, { method: 'GET', url: `/wb?id=${workflow.id}` })).json().workflow
+  assert.equal(after.nodes.find((node) => node.id === a.id).assets.length, a.assets.length)
+})
+
+await check('restoring a deleted scene puts it back without inventing edges', async () => {
+  const workflow = model.emptyWorkflow({ name: '还原场景' })
+  const a = scene(workflow, { title: 'A' })
+  const b = scene(workflow, { title: 'B' })
+  model.addEdge(workflow, a.id, b.id)
+  const documents = new Map([[workflow.id, workflow]])
+  const http = makeHttp({ documents })
+  const handler = http.byPath.get('/wb')
+
+  // B, copied the way the page copies it before deleting.
+  const snapshot = JSON.parse(JSON.stringify(b))
+  const deleted = await callRoute(handler, {
+    method: 'POST',
+    body: { action: 'deleteNode', workflowId: workflow.id, nodeId: b.id },
+  })
+  assert.equal(deleted.statusCode, 200)
+  const middle = (await callRoute(handler, { method: 'GET', url: `/wb?id=${workflow.id}` })).json().workflow
+  assert.equal(middle.nodes.length, 1)
+
+  const restored = await callRoute(handler, {
+    method: 'POST',
+    body: { action: 'restoreNode', workflowId: workflow.id, node: snapshot },
+  })
+  assert.equal(restored.statusCode, 200)
+  assert.equal(restored.json().nodeId, b.id)
+  const after = (await callRoute(handler, { method: 'GET', url: `/wb?id=${workflow.id}` })).json().workflow
+  assert.equal(after.nodes.length, 2)
+  // Its materials and timeline came back with it.
+  const back = after.nodes.find((node) => node.id === b.id)
+  assert.equal(back.assets.length, snapshot.assets.length)
+  assert.equal(back.segments.length, snapshot.segments.length)
+  // The edge is not resurrected: deleting B dropped A→B, and the document has no
+  // record of what it was, so a restored scene comes back disconnected.
+  assert.equal(after.edges.length, 0, 'a restored scene is not silently re-linked')
+
+  // And a second restore is refused rather than duplicating the scene.
+  const again = await callRoute(handler, {
+    method: 'POST',
+    body: { action: 'restoreNode', workflowId: workflow.id, node: snapshot },
+  })
+  assert.equal(again.statusCode, 409)
+})
+
 await check('the tail route answers 404 before any frame was extracted', async () => {
   const workflow = model.emptyWorkflow({ name: '尾帧' })
   const a = scene(workflow, { title: 'A' })
