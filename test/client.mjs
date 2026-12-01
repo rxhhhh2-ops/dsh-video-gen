@@ -563,7 +563,15 @@ globalThis.fetch = async (url, options = {}) => {
         workbenchDoc.nodes = [...workbenchDoc.nodes, node]
         return jsonResponse({ ok: true, nodeId: node.id, workflow: workbenchPayload() })
       }
-      if (posted.action === 'addEdge') {
+      if (posted.action === 'renderScript') {
+      return jsonResponse({
+        ok: true,
+        text: '《示例剧情》\n分镜脚本 · 共 2 场 · 约 12 秒\n',
+        fileName: '示例剧情.txt',
+        bytes: 42,
+      })
+    }
+    if (posted.action === 'addEdge') {
         const warnings = [{ code: 'background-mismatch', signature: '森林背景→海边背景', message: '检测到前后场景背景不一致' }]
         workbenchDoc.edges = [...workbenchDoc.edges, { id: 'edge_1', from: posted.from, to: posted.to, continuation: true }]
         return jsonResponse({ ok: true, edgeId: 'edge_1', warnings, workflow: workbenchPayload() })
@@ -1364,6 +1372,59 @@ await check('the output tab lists the chain clips and composes a video', async (
 })
 
 resetWorkbench()
+await check('the output tab offers a script and shows it in a dialog', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '成片'), 'the output tab').props.onClick()
+  await page.render()
+
+  const scriptButton = first(
+    page.findAll((node) => node.type === 'button' && textOf(node) === '导出脚本'),
+    'the script button',
+  )
+  fetchLog.length = 0
+  scriptButton.props.onClick()
+  await page.render()
+
+  const posted = fetchLog.find((entry) => String(entry.body ?? '').includes('"action":"renderScript"'))
+  assert.ok(posted !== undefined, 'asking for the script posts renderScript')
+
+  // The dialog shows the returned text in a read-only box with both exits.
+  const box = first(page.findAll((node) => node.type === 'textarea' && hasClass(node, 'dsh-vg-script')), 'the script box')
+  assert.equal(box.props.readOnly, true, 'the script is meant to be copied, not edited')
+  // A textarea carries its content in `value`, not in children.
+  assert.match(String(box.props.value ?? ''), /分镜脚本/)
+  assert.match(page.html(), /存成 \.txt/)
+  assert.equal(
+    page.findAll((node) => node.type === 'button' && textOf(node) === '复制').length,
+    1,
+  )
+})
+
+await check('escape closes the script dialog first', async () => {
+  resetWorkbench()
+  const page = mountComponent(componentFor('main', 'video-workbench'), { locale: localeOf('zh') })
+  await page.render()
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '成片'), 'the output tab').props.onClick()
+  await page.render()
+
+  const listeners = []
+  const doc = globalThis.document
+  const originalAdd = doc.addEventListener
+  doc.addEventListener = (name, fn) => listeners.push({ name, fn })
+
+  first(page.findAll((node) => node.type === 'button' && textOf(node) === '导出脚本'), 'the script button').props.onClick()
+  await page.render()
+  assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-script')).length, 1)
+
+  const onKey = listeners.filter((entry) => entry.name === 'keydown').at(-1)
+  onKey.fn({ key: 'Escape' })
+  await page.render()
+  assert.equal(page.findAll((node) => hasClass(node, 'dsh-vg-script')).length, 0, 'the dialog closed')
+  doc.addEventListener = originalAdd
+})
+
 await check('a finished export shows its file on the output tab', async () => {
   resetWorkbench()
   exportJob = { id: 'exp-9', status: 'done', fraction: 1, seconds: 12, totalSeconds: 12, elapsedMs: 900, export: { fileName: '成片.mp4', bytes: 4194304 } }

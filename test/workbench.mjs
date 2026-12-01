@@ -1445,6 +1445,88 @@ async function saveWorkflowForTest(documents, workflow) {
   return saved
 }
 
+await check('the script reads as a screenplay, not as a prompt', () => {
+  const workflow = model.emptyWorkflow({ name: '示范' })
+  workflow.globalPrompt = '水彩画风，柔光'
+  const a = scene(workflow, { title: '开场', duration: 4 })
+  a.segments = [
+    { id: 'seg_a1', startSec: 0, endSec: 2, text: '@角色甲 抬头微笑' },
+    { id: 'seg_a2', startSec: 2, endSec: 4, text: '@角色甲 @森林背景 转身' },
+  ]
+  const b = scene(workflow, { title: '转身', duration: 3, background: '海边背景', character: '角色乙' })
+  model.addEdge(workflow, a.id, b.id, { continuation: true })
+
+  const text = model.renderScript(workflow, { now: new Date('2026-12-01T00:00:00Z') })
+
+  // Header: title, counts, and the date, which is what makes two exports tell
+  // each other apart in a folder.
+  assert.match(text, /《示范》/)
+  assert.match(text, /共 2 场 · 约 7 秒/)
+  assert.match(text, /2026-12-01/)
+  // The global style appears once, as style, not welded into every scene.
+  assert.match(text, /【全局风格】\n水彩画风，柔光/)
+  // Each scene is numbered and named.
+  assert.match(text, /第 1 场　开场　4 秒/)
+  assert.match(text, /第 2 场　转身　3 秒/)
+  // Materials are listed with what kind of thing they are, not as @handles only.
+  assert.match(text, /出场：森林背景（背景）、角色甲（角色）/)
+  // The join is stated in words a reader understands.
+  assert.match(text, /衔接：紧接第 1 场「开场」的尾帧/)
+  // The timeline is a timeline.
+  assert.match(text, /  0–2s　@角色甲 抬头微笑/)
+  assert.match(text, /  2–4s　@角色甲 @森林背景 转身/)
+})
+
+await check('the script carries the notes a director needs', () => {
+  const workflow = model.emptyWorkflow({ name: '备注' })
+  const a = scene(workflow, { title: 'A', duration: 4 })
+  a.segments = [
+    { id: 'seg_1', startSec: 0, endSec: 1, text: '@角色甲 笑' },
+    // A gap, an overflow, and a dangling mention, all at once.
+    { id: 'seg_2', startSec: 2, endSec: 9, text: '@不存在的 转身' },
+  ]
+  workflow.selectedChainHead = a.id
+  a.status = model.NODE_STATUS.stale
+  a.staleReason = '上游已重新生成'
+
+  const text = model.renderScript(workflow)
+
+  assert.match(text, /（画面维持）/, 'the gap is described rather than skipped')
+  assert.match(text, /※ 引用了不存在的素材 @不存在的/)
+  assert.match(text, /※ 这场已失效/)
+  assert.match(text, /超出 4s 时长/)
+})
+
+await check('an empty chain still produces a readable file', () => {
+  const workflow = model.emptyWorkflow({ name: '空的' })
+  const text = model.renderScript(workflow)
+  assert.match(text, /《空的》/)
+  assert.match(text, /共 0 场/)
+  assert.match(text, /这条链上还没有场景/)
+})
+
+await check('the script route returns text the browser can save', async () => {
+  const workflow = model.emptyWorkflow({ name: '下载' })
+  const a = scene(workflow, { title: 'A' })
+  const documents = new Map([[workflow.id, workflow]])
+  const http = makeHttp({ documents })
+  const handler = http.byPath.get('/wb')
+
+  const rendered = await callRoute(handler, {
+    method: 'POST',
+    body: { action: 'renderScript', workflowId: workflow.id },
+  })
+  assert.equal(rendered.statusCode, 200)
+  assert.equal(rendered.json().ok, true)
+  assert.match(rendered.json().fileName, /\.txt$/)
+  assert.match(rendered.json().text, /《下载》/)
+  assert.equal(rendered.json().bytes, Buffer.byteLength(rendered.json().text, 'utf8'))
+
+  // Rendering must not touch the document.
+  const after = (await callRoute(handler, { method: 'GET', url: `/wb?id=${workflow.id}` })).json().workflow
+  assert.equal(after.updatedAt, a.updatedAt, 'a projection writes nothing')
+})
+
 await check('removing a material answers with the row it dropped', async () => {
   const workflow = model.emptyWorkflow({ name: '撤销' })
   const a = scene(workflow, { title: 'A' })

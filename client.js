@@ -151,6 +151,12 @@ const WORKBENCH_IMAGE_ROUTE = `${ROUTE_BASE}/workbench-image`
       wbUndoScene: { en: 'Scene deleted', zh: '已删除场景' },
       wbUndo: { en: 'Undo', zh: '撤销' },
       wbUndoHint: { en: 'Undo puts it back where it was.', zh: '撤销会把它放回原来的位置。' },
+      wbScript: { en: 'Script', zh: '导出脚本' },
+      wbScriptTitle: { en: 'Storyboard script', zh: '分镜脚本' },
+      wbScriptHint: { en: 'Plain text: a person can read it, diff it, or paste it into a message.', zh: '纯文本，能直接读、进 git、贴进聊天。' },
+      wbScriptCopy: { en: 'Copy', zh: '复制' },
+      wbScriptDownload: { en: 'Save as .txt', zh: '存成 .txt' },
+      wbScriptCopied: { en: 'Copied', zh: '已复制' },
       wbGlobal: { en: 'Global prompt', zh: '全局提示词' },
       wbGlobalHint: { en: 'Style, quality, camera language. Applies to every scene; a scene prompt wins on the same dimension.', zh: '画风、画质、镜头语言。作用于所有场景；同一维度以场景提示词为准。' },
       wbSceneGlobal: { en: 'Scene prompt prefix', zh: '本场景提示词前缀' },
@@ -2017,7 +2023,7 @@ function roundsTo(seconds, tiers) {
 
     /** The output tab: per-scene players, the chain player, and composition. */
     function OutputTab(props) {
-      const { workflow, t, onExport, busy, exportInfo, exportJob } = props
+      const { workflow, t, onExport, onScript, busy, exportInfo, exportJob } = props
       const chain = useMemo(() => {
         const found = (workflow?.derived?.chains ?? []).find((entry) => entry.nodes.includes(workflow?.selectedChainHead))
         return found?.nodes ?? []
@@ -2039,6 +2045,11 @@ function roundsTo(seconds, tiers) {
             disabled: busy,
             onClick: onExport,
           }, busy ? t('wbExporting') : t('wbExport')),
+          h('button', {
+            type: 'button',
+            className: 'dsh-vg-button',
+            onClick: onScript,
+          }, t('wbScript')),
         ),
         exportInfo?.error !== undefined ? h('div', { className: 'dsh-vg-banner is-error' }, String(exportInfo.error)) : null,
         // While composing, show the fraction ffmpeg itself reports.
@@ -2097,6 +2108,9 @@ function roundsTo(seconds, tiers) {
       const [busy, setBusy] = useState(false)
       const [exportInfo, setExportInfo] = useState({})
       const [exportJob, setExportJob] = useState(undefined)
+      const [scriptOpen, setScriptOpen] = useState(false)
+      const [script, setScript] = useState({ text: '', fileName: '' })
+      const [scriptCopied, setScriptCopied] = useState(false)
       const [mismatch, setMismatch] = useState(undefined)
       const [job, setJob] = useState(undefined)
       // The in-progress link lives here, not in the canvas: the canvas remounts
@@ -2306,6 +2320,51 @@ function roundsTo(seconds, tiers) {
         }
       }, [workflow, t])
 
+      /** Ask the Host for the script and show it, ready to copy or save. */
+      const showScript = useCallback(async () => {
+        if (workflow === undefined) return
+        setScriptOpen(true)
+        setScript({ text: '', fileName: '' })
+        try {
+          const body = await postJson(WORKBENCH_ROUTE, { action: 'renderScript', workflowId: workflow.id })
+          if (!alive.current) return
+          if (body.ok !== true) {
+            setScript({ text: '', fileName: '', error: body.error ?? '导出失败' })
+            return
+          }
+          setScript({ text: String(body.text ?? ''), fileName: String(body.fileName ?? '') })
+        } catch (error) {
+          if (alive.current) setScript({ text: '', fileName: '', error: error instanceof Error ? error.message : String(error) })
+        }
+      }, [workflow])
+
+      /** Hand the text to the browser as a download, without a round trip. */
+      const saveScript = useCallback(() => {
+        const text = script.text ?? ''
+        if (text.length === 0) return
+        const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
+        const url = URL.createObjectURL(blob)
+        const anchor = globalThis.document?.createElement?.('a')
+        if (anchor === undefined) return
+        anchor.href = url
+        anchor.download = script.fileName.length > 0 ? script.fileName : '分镜.txt'
+        anchor.click?.()
+        URL.revokeObjectURL(url)
+      }, [script])
+
+      const copyScript = useCallback(async () => {
+        const text = script.text ?? ''
+        if (text.length === 0) return
+        try {
+          await globalThis.navigator?.clipboard?.writeText?.(text)
+          setScriptCopied(true)
+          setTimeout(() => setScriptCopied(false), 1500)
+        } catch {
+          // A refused clipboard is not worth an error banner: the text is on
+          // screen and selectable.
+        }
+      }, [script])
+
       const runExport = useCallback(async () => {
         if (workflow === undefined) return
         setBusy(true)
@@ -2335,13 +2394,14 @@ function roundsTo(seconds, tiers) {
         if (typeof doc?.addEventListener !== 'function') return undefined
         const onKey = (event) => {
           if (event.key !== 'Escape') return
+          if (scriptOpen) { setScriptOpen(false); return }
           if (mismatch !== undefined) { setMismatch(undefined); return }
           if (assetMenu.length > 0) { setAssetMenu(''); return }
           if (linking.length > 0) { setLinking(''); return }
         }
         doc.addEventListener('keydown', onKey)
         return () => doc.removeEventListener('keydown', onKey)
-      }, [mismatch, assetMenu, linking])
+      }, [scriptOpen, mismatch, assetMenu, linking])
 
       /**
        * Put back whatever the last deletion removed.
@@ -2600,7 +2660,7 @@ function roundsTo(seconds, tiers) {
                     if (snapshot !== undefined) setUndo({ kind: 'scene', node: snapshot, nodeTitle: snapshot.title })
                   },
                 })
-                : h(OutputTab, { workflow, t, busy, exportInfo, exportJob, onExport: runExport }),
+                : h(OutputTab, { workflow, t, busy, exportInfo, exportJob, onExport: runExport, onScript: showScript }),
 
             h('div', { className: 'dsh-vg-row-actions dsh-vg-workbench-actions' },
               h('button', {
@@ -2679,6 +2739,43 @@ function roundsTo(seconds, tiers) {
               : null,
           ),
         ),
+
+        // The script preview: selectable text plus the two ways to keep it.
+        scriptOpen
+          ? h('div', { className: 'dsh-vg-dialog-backdrop', onClick: () => setScriptOpen(false) },
+            h('div', { className: 'dsh-vg-dialog is-wide', onClick: (event) => event.stopPropagation() },
+              h('div', { className: 'dsh-vg-dialog-title' }, t('wbScriptTitle')),
+              h('div', { className: 'dsh-vg-hint' }, t('wbScriptHint')),
+              script.error !== undefined
+                ? h('div', { className: 'dsh-vg-banner is-error' }, String(script.error))
+                : h('textarea', {
+                  className: 'dsh-vg-input dsh-vg-script',
+                  readOnly: true,
+                  rows: 18,
+                  value: String(script.text ?? ''),
+                }),
+              h('div', { className: 'dsh-vg-row-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-vg-button is-primary',
+                  disabled: (script.text ?? '').length === 0,
+                  onClick: copyScript,
+                }, scriptCopied ? t('wbScriptCopied') : t('wbScriptCopy')),
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-vg-button',
+                  disabled: (script.text ?? '').length === 0,
+                  onClick: saveScript,
+                }, t('wbScriptDownload')),
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-vg-button dsh-vg-ghost',
+                  onClick: () => setScriptOpen(false),
+                }, '×'),
+              ),
+            ),
+          )
+          : null,
 
         mismatch !== undefined
           ? h(MismatchDialog, {
@@ -2928,6 +3025,9 @@ function roundsTo(seconds, tiers) {
 .dsh-vg-dialog { width: min(420px, calc(100% - 32px)); display: flex; flex-direction: column; gap: 12px; padding: 18px; border-radius: 14px; background: var(--dsw-alias-bg-overlay, #fff); box-shadow: 0 18px 48px rgba(0,0,0,.24); }
 .dsh-vg-dialog-title { font-size: 14px; font-weight: 600; }
 .dsh-vg-dialog-body { margin: 0; font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-secondary, inherit); }
+.dsh-vg-dialog.is-wide { width: min(760px, calc(100% - 32px)); }
+/* The script is read-only text meant to be copied, so it gets a monospace face. */
+.dsh-vg-script { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.7; resize: vertical; white-space: pre; overflow: auto; }
 .dsh-vg-chip-row { display: flex; gap: 6px; flex-wrap: wrap; }
 .dsh-vg-destructive { padding-top: 8px; border-top: 1px dashed var(--dsw-alias-border-l1, rgba(127,127,127,.24)); }
 /* The undo strip: neutral, not a warning, but impossible to miss. */
