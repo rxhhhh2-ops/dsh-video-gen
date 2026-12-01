@@ -1384,6 +1384,19 @@ await check('the export route refuses a chain with no clips and plans a crossfad
   assert.equal(started.json().job.status, 'running')
   assert.equal(typeof started.json().job.fraction, 'number')
 
+  // A second export while one runs is refused rather than racing the target.
+  const racing = await callRoute(handler, { method: 'POST', body: { workflowId: workflow.id, sync: true } })
+  assert.equal(racing.statusCode, 409)
+
+  // The stub compositor is instant, so the detached job settles on the next turn.
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  const reported = await callRoute(handler, { method: 'GET', url: `/wb-export?workflowId=${workflow.id}` })
+  assert.equal(reported.statusCode, 200)
+  assert.equal(reported.json().job.status, 'done')
+  assert.equal(reported.json().job.fraction, 1)
+  assert.ok(reported.json().job.export.fileName.endsWith('.mp4'))
+
+  // With nothing in flight, the blocking shape answers in one response.
   const exported = await callRoute(handler, { method: 'POST', body: { workflowId: workflow.id, sync: true } })
   assert.equal(exported.statusCode, 200)
   assert.equal(exported.json().ok, true)
