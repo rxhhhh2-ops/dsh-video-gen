@@ -457,8 +457,13 @@ await check('the clip route serves the saved file by path, with Range and HEAD',
   assert.equal(ranged.headers['content-range'], `bytes 0-3/${String(videoBytes.byteLength)}`)
   const escape = await callRoute(handler, { method: 'GET', url: `/plugins/dsh-video-gen/video?path=${encodeURIComponent('../outside.mp4')}` })
   assert.equal(escape.status, 403)
-  const absolute = await callRoute(handler, { method: 'GET', url: `/plugins/dsh-video-gen/video?path=${encodeURIComponent('C:\\Windows\\win.ini')}` })
-  assert.equal(absolute.status, 403)
+  // An absolute path of any platform is refused, so the answer does not depend on
+  // which OS the suite happens to run on. Windows produces 403 from isAbsolute,
+  // Linux from the explicit drive-letter check.
+  for (const foreign of ['C:\\Windows\\win.ini', '\\\\server\\share\\x.mp4', '/etc/passwd']) {
+    const absolute = await callRoute(handler, { method: 'GET', url: `/plugins/dsh-video-gen/video?path=${encodeURIComponent(foreign)}` })
+    assert.equal(absolute.status, 403, `${foreign} must be refused`)
+  }
   const missing = await callRoute(handler, { method: 'GET', url: '/plugins/dsh-video-gen/video' })
   assert.equal(missing.status, 400)
   const refused = await callRoute(handler, { method: 'POST', url: `/plugins/dsh-video-gen/video?path=${pathQuery}` })

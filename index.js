@@ -447,11 +447,30 @@ function isInside(root, candidate) {
   return rel.length > 0 && !rel.startsWith('..') && !isAbsolute(rel) && !rel.split(sep).includes('..')
 }
 
+/**
+ * Whether a request path is written as absolute on `any` supported platform.
+ *
+ * `path.isAbsolute` answers only for the platform it runs on: `C:\\x` is
+ * absolute on Windows and a plain relative name on Linux, and `/x` is the
+ * reverse. A request should not be reinterpreted just because the server moved,
+ * so a Windows drive path, a UNC path, and a POSIX path all count.
+ */
+function looksAbsolute(requested) {
+  const value = String(requested ?? '')
+  if (isAbsolute(value)) return true
+  if (/^[A-Za-z]:[\\/]/.test(value)) return true
+  if (/^\\\\/.test(value)) return true
+  return false
+}
+
 /** Resolve a request path against the roots this plugin has served, refusing escapes. */
 function resolveWithinRoots(roots, requested) {
   // Before the first generation in a session there is no recorded workspace, so
   // the host's own launch directory is the only honest root to compare against.
   const candidates = roots.size > 0 ? [...roots] : [process.cwd()]
+  // An absolute path this platform cannot represent is still an attempt to leave
+  // the workspace, so it is refused rather than resolved against the root.
+  if (looksAbsolute(requested) && !isAbsolute(requested)) return undefined
   const target = isAbsolute(requested) ? resolve(requested) : resolve(candidates[0], requested)
   for (const root of candidates) if (isInside(root, target)) return target
   return undefined
